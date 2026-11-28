@@ -53,6 +53,7 @@
         shieldElement: null, shieldHp: 0, maxShieldHp: 0,
         statuses: createStatuses(),
         hitFlash: 0,
+        _fusionCd: 0,
         attackTimer: 2.0,
         novaCooldown: 7.5,
       };
@@ -90,6 +91,7 @@
       chargeVx: 0, chargeVy: 0,
       statuses: createStatuses(),
       hitFlash: 0,
+      _fusionCd: 0,
       splitChild: Boolean(options.splitChild),
     };
   }
@@ -158,6 +160,7 @@
       pullStrength: opts.pullStrength || 0,
       pushStrength: opts.pushStrength || 0,
       isGlobal: Boolean(opts.isGlobal),
+      followPlayer: Boolean(opts.followPlayer),
       spellRef: opts.spellRef || null,
       phase: 0,
       tag: opts.tag || null,

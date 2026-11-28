@@ -428,6 +428,69 @@
     mun: 'meteor',
   };
 
+  const COMPOUND_LIST = [
+    { key: 'telo kiwen',    name: 'Лёд / Град',             form: 'wave',       els: ['ice'],                mods: ['freeze', 'stun'] },
+    { key: 'telo seli',     name: 'Лава / Кипяток',         form: 'wave',       els: ['fire', 'water'],      mods: ['burn', 'explosive', 'leaveZone'] },
+    { key: 'telo sewi',     name: 'Ливень',                 form: 'meteor',     els: ['water'],              mods: ['push', 'slow'], count: 4 },
+    { key: 'telo suli',     name: 'Цунами',                 form: 'wave',       els: ['water'],              mods: ['giant', 'push', 'global'] },
+    { key: 'telo jaki',     name: 'Кислота',                form: 'zone',       els: ['poison', 'blood'],    mods: ['poison_mod', 'curse'] },
+    { key: 'telo moli',     name: 'Смертельный яд',         form: 'zone',       els: ['poison', 'blood'],    mods: ['poison_mod', 'execute'] },
+    { key: 'telo nasa',     name: 'Зелье хаоса',            form: 'wave',       els: ['mind'],               mods: ['fear', 'ricochet', 'split'] },
+    { key: 'telo pona',     name: 'Целебный эликсир',       form: 'shield',     els: ['light', 'water'],     mods: ['vampiric', 'mana_drain', 'invuln'] },
+    { key: 'telo misikeke', name: 'Живая вода',             form: 'shield',     els: ['light', 'water'],     mods: ['vampiric', 'mana_drain', 'invuln'] },
+    { key: 'kiwen seli',    name: 'Лавовый метеор',         form: 'meteor',     els: ['earth', 'fire'],      mods: ['explosive', 'burn', 'leaveZone'] },
+    { key: 'kiwen sewi',    name: 'Метеорит',               form: 'meteor',     els: ['earth', 'fire'],      mods: ['explosive', 'stun'] },
+    { key: 'nena seli',     name: 'Вулкан',                 form: 'meteor',     els: ['fire', 'earth'],      mods: ['giant', 'explosive', 'burn', 'leaveZone'] },
+    { key: 'ma tawa',       name: 'Землетрясение',          form: 'wave',       els: ['earth'],              mods: ['global', 'stun', 'push', 'explosive'] },
+    { key: 'ma pakala',     name: 'Разлом земли',           form: 'wave',       els: ['earth'],              mods: ['global', 'stun', 'push', 'explosive'] },
+    { key: 'kon tawa',      name: 'Ураган',                 form: 'zone',       els: ['wind'],               mods: ['pull', 'push', 'fast', 'giant'] },
+    { key: 'kon seli',      name: 'Огненный смерч',         form: 'zone',       els: ['fire', 'wind'],       mods: ['burn', 'pull', 'explosive'] },
+    { key: 'kon lete',      name: 'Буран / Метель',         form: 'wave',       els: ['ice', 'wind'],        mods: ['freeze', 'push', 'slow'] },
+    { key: 'suno pimeja',   name: 'Чёрное солнце (Затмение)', form: 'zone',     els: ['void', 'light'],      mods: ['pull', 'colossal', 'vampiric'] },
+    { key: 'lupa pimeja',   name: 'Чёрная дыра',            form: 'zone',       els: ['void'],               mods: ['pull', 'power', 'giant'] },
+    { key: 'lupa tawa',     name: 'Портал-рывок',           form: 'blink',      els: ['void'],               mods: ['pull', 'leaveZone'] },
+    { key: 'tomo tawa',     name: 'Колесница-таран',        form: 'blink',      els: ['earth'],              mods: ['invuln', 'push', 'stun'] },
+    { key: 'kalama wawa',   name: 'Гром и молния',          form: 'wave',       els: ['lightning', 'sound'], mods: ['stun', 'chain', 'push'] },
+    { key: 'kalama sewi',   name: 'Громовой раскат',        form: 'wave',       els: ['lightning', 'sound'], mods: ['stun', 'chain', 'push'] },
+    { key: 'waso seli',     name: 'Феникс',                 form: 'minion',     els: ['fire', 'wind'],       mods: ['fast', 'burn', 'explosive', 'vampiric'] },
+    { key: 'akesi lete',    name: 'Ледяной дракон',         form: 'minion',     els: ['ice'],                mods: ['freeze', 'giant', 'power'] },
+    { key: 'akesi wawa',    name: 'Грозовой дракон',        form: 'minion',     els: ['lightning'],          mods: ['chain', 'fast', 'power'] },
+    { key: 'jan utala',     name: 'Воин-страж',             form: 'minion',     els: ['earth'],              mods: ['power', 'giant', 'fast'] },
+    { key: 'jan pona',      name: 'Дух-целитель',           form: 'turret',     els: ['light'],              mods: ['vampiric', 'mana_drain', 'long'] },
+    { key: 'jan sona',      name: 'Маг-мудрец',             form: 'turret',     els: ['time'],               mods: ['chain', 'homing', 'echo'] },
+    { key: 'ilo utala',     name: 'Боевая пушка',           form: 'turret',     els: ['lightning'],          mods: ['power', 'fast', 'pierce'] },
+    { key: 'ilo suno',      name: 'Лазерный маяк',          form: 'turret',     els: ['light'],              mods: ['pierce', 'vampiric', 'fast'] },
+    { key: 'ilo lukin',     name: 'Око-радар',              form: 'turret',     els: ['mind'],               mods: ['homing', 'fast', 'chain'] },
+    { key: 'palisa utala',  name: 'Боевое копьё',           form: 'beam',       els: ['blood'],              mods: ['pierce', 'execute', 'power'] },
+    { key: 'palisa moli',   name: 'Копьё казни',            form: 'beam',       els: ['blood'],              mods: ['pierce', 'execute', 'power'] },
+    { key: 'palisa suno',   name: 'Луч рассвета',           form: 'beam',       els: ['light'],              mods: ['pierce', 'vampiric', 'power'] },
+    { key: 'len kiwen',     name: 'Каменная броня',         form: 'shield',     els: ['earth'],              mods: ['giant', 'invuln', 'long'] },
+    { key: 'selo kiwen',    name: 'Каменный панцирь',       form: 'shield',     els: ['earth'],              mods: ['giant', 'invuln', 'long'] },
+    { key: 'poki pakala',   name: 'Взрывная бомба',         form: 'mine',       els: ['fire'],               mods: ['explosive', 'giant', 'power'] },
+    { key: 'poki seli',     name: 'Огненная бомба',         form: 'mine',       els: ['fire'],               mods: ['explosive', 'giant', 'power'] },
+    { key: 'poki pimeja',   name: 'Грави-мина',             form: 'mine',       els: ['void'],               mods: ['pull', 'explosive'] },
+    { key: 'linja wawa',    name: 'Цепь молний',            form: 'chain_cast', els: ['lightning'],          mods: ['chain', 'stun', 'fast'] },
+    { key: 'kasi jaki',     name: 'Ядовитые тернии',        form: 'zone',       els: ['nature', 'poison'],   mods: ['slow', 'poison_mod', 'split'] },
+    { key: 'sike wawa',     name: 'Шаровая молния',         form: 'projectile', els: ['lightning'],          mods: ['chain', 'homing', 'stun'] },
+    { key: 'sike pimeja',   name: 'Грави-шар',              form: 'projectile', els: ['void'],               mods: ['pull', 'pierce', 'explosive'] },
+    { key: 'sike suno',     name: 'Солнечная сфера',        form: 'projectile', els: ['light', 'fire'],      mods: ['giant', 'vampiric', 'explosive'] },
+    { key: 'sike kiwen',    name: 'Каменный валун',         form: 'projectile', els: ['earth'],              mods: ['giant', 'stun', 'push', 'pierce'] },
+    { key: 'pilin ike',     name: 'Волна ужаса',            form: 'wave',       els: ['mind'],               mods: ['fear', 'curse', 'slow'] },
+    { key: 'pilin pona',    name: 'Аура вдохновения',       form: 'shield',     els: ['light', 'mind'],      mods: ['vampiric', 'mana_drain', 'fast'] },
+    { key: 'tenpo pini',    name: 'Откат времени',          form: 'wave',       els: ['time', 'blood'],      mods: ['execute', 'slow', 'vampiric'] },
+    { key: 'tenpo kama',    name: 'Предвидение',            form: 'blink',      els: ['time'],               mods: ['fast', 'echo', 'invuln'] },
+  ];
+
+  const COMPOUND_PHRASES = {};
+  for (let i = 0; i < COMPOUND_LIST.length; i++) {
+    COMPOUND_PHRASES[COMPOUND_LIST[i].key] = COMPOUND_LIST[i];
+  }
+
+  function matchCompound(t1, t2) {
+    if (!t1 || !t2 || t1.negated || t2.negated || t1.isIdentifier || t2.isIdentifier) return null;
+    return COMPOUND_PHRASES[`${t1.entry.word} ${t2.entry.word}`] || null;
+  }
+
   const HARMFUL_SELF_VERBS = new Set([
     'moli', 'seli', 'lete', 'pakala', 'utala', 'kipisi', 'wawa', 'pimeja', 'lupa',
     'jaki', 'soko', 'ike', 'anpa', 'lape', 'pini', 'kiwen', 'monsuta', 'weka',
@@ -1281,8 +1344,26 @@
       }
       segments.push(cur);
 
-      // Segment 0 = direct modifiers on Head
-      segments[0].forEach((t) => applyModifierToken(t));
+      // Segment 0 = direct modifiers on Head (supports 2-word compounds!)
+      const seg0 = segments[0];
+      for (let i = 0; i < seg0.length; i++) {
+        const comp = i + 1 < seg0.length ? matchCompound(seg0[i], seg0[i + 1]) : null;
+        if (comp) {
+          if (comp.els) comp.els.forEach((el) => addEl(el));
+          if (comp.mods) addMods(comp.mods);
+          const cCol = comp.els[0] && ELEMENTS[comp.els[0]] ? ELEMENTS[comp.els[0]].color : '#fde047';
+          tags.push({
+            word: `${seg0[i].entry.word} ${seg0[i + 1].entry.word}`,
+            ru: `+${comp.name}`,
+            role: 'compound',
+            color: cCol,
+            svg: getGlyphSvg(seg0[i].entry.word),
+          });
+          i++;
+        } else {
+          applyModifierToken(seg0[i]);
+        }
+      }
 
       // Segments >= 1 = `pi [subHead, ...subMods]` groups
       for (let g = 1; g < segments.length; g++) {
@@ -1295,8 +1376,20 @@
         const sw = subHead.entry.word;
         let grpColor = '#c084fc';
         const grpNotes = [];
+        let modStartIdx = 0;
 
-        if (subHead.negated && ALA_INVERSIONS[sw]) {
+        const piComp = subMods.length >= 1 ? matchCompound(subHead, subMods[0]) : null;
+        if (piComp) {
+          if (piComp.els) {
+            piComp.els.forEach((el) => addEl(el));
+            if (ELEMENTS[piComp.els[0]]) grpColor = ELEMENTS[piComp.els[0]].color;
+          }
+          if (piComp.mods) addMods(piComp.mods);
+          piIntensify = true;
+          addMods(['power']);
+          grpNotes.push(piComp.name);
+          modStartIdx = 1;
+        } else if (subHead.negated && ALA_INVERSIONS[sw]) {
           const inv = ALA_INVERSIONS[sw];
           if (inv.el) { addEl(inv.el); grpColor = ELEMENTS[inv.el].color; }
           if (inv.mods) addMods(inv.mods);
@@ -1313,7 +1406,7 @@
           grpNotes.push(subHead.entry.ru);
         }
 
-        for (let k = 0; k < subMods.length; k++) {
+        for (let k = modStartIdx; k < subMods.length; k++) {
           const smTok = subMods[k];
           const smw = smTok.entry.word;
           if (smw === 'en') continue;
@@ -1395,18 +1488,33 @@
         } else if (prepWord === 'kepeken') {
           tags.push({ word: 'kepeken', ru: 'с помощью', role: 'grammar', color: '#94a3b8', svg: getGlyphSvg('ilo') });
           if (argTokens.length > 0) {
-            const tool = argTokens[0].entry.word;
-            if (form === 'blast' || form === 'projectile') {
-              if (tool === 'palisa') form = 'beam';
-              else if (tool === 'kipisi') form = 'slash';
-              else if (tool === 'lupa') form = 'zone';
-              else if (tool === 'sinpin' || tool === 'leko') form = 'wall';
-              else if (tool === 'poki') form = 'mine';
+            const toolComp = argTokens.length >= 2 ? matchCompound(argTokens[0], argTokens[1]) : null;
+            if (toolComp) {
+              if (form === 'blast' || form === 'projectile') form = toolComp.form;
+              if (toolComp.els) toolComp.els.forEach((el) => addEl(el));
+              if (toolComp.mods) addMods(toolComp.mods);
+              tags.push({
+                word: `${argTokens[0].entry.word} ${argTokens[1].entry.word}`,
+                ru: toolComp.name,
+                role: 'compound',
+                color: toolComp.els[0] && ELEMENTS[toolComp.els[0]] ? ELEMENTS[toolComp.els[0]].color : '#fde047',
+                svg: getGlyphSvg(argTokens[0].entry.word),
+              });
+              if (argTokens.length > 2) applyModifierSequence(argTokens.slice(2));
+            } else {
+              const tool = argTokens[0].entry.word;
+              if (form === 'blast' || form === 'projectile') {
+                if (tool === 'palisa') form = 'beam';
+                else if (tool === 'kipisi') form = 'slash';
+                else if (tool === 'lupa') form = 'zone';
+                else if (tool === 'sinpin' || tool === 'leko') form = 'wall';
+                else if (tool === 'poki') form = 'mine';
+              }
+              const toolHead = argTokens[0].entry.head;
+              if (toolHead && toolHead.el) addEl(toolHead.el);
+              if (toolHead && toolHead.mods) addMods(toolHead.mods);
+              applyModifierSequence(argTokens);
             }
-            const toolHead = argTokens[0].entry.head;
-            if (toolHead && toolHead.el) addEl(toolHead.el);
-            if (toolHead && toolHead.mods) addMods(toolHead.mods);
-            applyModifierSequence(argTokens);
           }
         } else if (prepWord === 'lon') {
           tags.push({ word: 'lon', ru: 'в/на', role: 'grammar', color: '#94a3b8', svg: getGlyphSvg('lon') });
@@ -1614,8 +1722,25 @@
         if (verbMods.length > 0) applyModifierSequence(verbMods);
         tags.push({ word: 'e', ru: 'объект', role: 'grammar', color: '#94a3b8', svg: getGlyphSvg('e') });
         if (cleanObjTokens.length > 0) {
-          applyHeadToken(cleanObjTokens[0]);
-          if (cleanObjTokens.length > 1) applyModifierSequence(cleanObjTokens.slice(1));
+          const objComp = cleanObjTokens.length >= 2 ? matchCompound(cleanObjTokens[0], cleanObjTokens[1]) : null;
+          if (objComp) {
+            form = objComp.form;
+            if (!headWord) headWord = cleanObjTokens[0].entry.word;
+            if (objComp.els) objComp.els.forEach((el) => addEl(el));
+            if (objComp.mods) addMods(objComp.mods);
+            if (objComp.count && objComp.count > 1) extraCount = Math.max(extraCount, objComp.count - 1);
+            tags.push({
+              word: `${cleanObjTokens[0].entry.word} ${cleanObjTokens[1].entry.word}`,
+              ru: objComp.name,
+              role: 'compound',
+              color: objComp.els[0] && ELEMENTS[objComp.els[0]] ? ELEMENTS[objComp.els[0]].color : '#fde047',
+              svg: getGlyphSvg(cleanObjTokens[0].entry.word),
+            });
+            if (cleanObjTokens.length > 2) applyModifierSequence(cleanObjTokens.slice(2));
+          } else {
+            applyHeadToken(cleanObjTokens[0]);
+            if (cleanObjTokens.length > 1) applyModifierSequence(cleanObjTokens.slice(1));
+          }
         }
         if (stepTag) {
           tags.push({ word: `nimi ${stepTag}`, ru: 'имя объекта', role: 'mod', color: '#22d3ee', svg: getGlyphSvg('nimi') });
@@ -1712,9 +1837,27 @@
           for (let i = 0; i < headIdx; i++) {
             tags.push({ word: cleanGrouped[i].entry.word, ru: cleanGrouped[i].entry.ru, role: 'grammar', color: '#94a3b8', svg: getGlyphSvg(cleanGrouped[i].entry.word) });
           }
-          applyHeadToken(cleanGrouped[headIdx]);
+          const headComp = headIdx + 1 < cleanGrouped.length ? matchCompound(cleanGrouped[headIdx], cleanGrouped[headIdx + 1]) : null;
+          let modSliceStart = headIdx + 1;
+          if (headComp) {
+            form = headComp.form;
+            if (!headWord) headWord = cleanGrouped[headIdx].entry.word;
+            if (headComp.els) headComp.els.forEach((el) => addEl(el));
+            if (headComp.mods) addMods(headComp.mods);
+            if (headComp.count && headComp.count > 1) extraCount = Math.max(extraCount, headComp.count - 1);
+            tags.push({
+              word: `${cleanGrouped[headIdx].entry.word} ${cleanGrouped[headIdx + 1].entry.word}`,
+              ru: headComp.name,
+              role: 'compound',
+              color: headComp.els[0] && ELEMENTS[headComp.els[0]] ? ELEMENTS[headComp.els[0]].color : '#fde047',
+              svg: getGlyphSvg(cleanGrouped[headIdx].entry.word),
+            });
+            modSliceStart = headIdx + 2;
+          } else {
+            applyHeadToken(cleanGrouped[headIdx]);
+          }
 
-          const tail = cleanGrouped.slice(headIdx + 1);
+          const tail = cleanGrouped.slice(modSliceStart);
           let prepStart = tail.length;
           for (let i = 0; i < tail.length; i++) {
             if (PREPOSITIONS.has(tail[i].entry.word) && !tail[i].negated) {
@@ -2252,6 +2395,8 @@
       brewTime *= parsedStep.brewScale;
     }
 
+    const fusionReaction = findElementFusion(realElements);
+
     return {
       kind: 'spell',
       form: parsedStep.form,
@@ -2259,6 +2404,7 @@
       tag: parsedStep.tag || null,
       elements: realElements,
       primaryElement: primary,
+      fusionReaction,
       color,
       modifiers: mods,
       damage: Math.max(8, Math.round(damage)),
@@ -2310,6 +2456,7 @@
     const manaCost = isDefineOnly ? 0 : Math.max(4, Math.min(48, Math.round(totalMana)));
     const displayName = cleanRaw.length > 34 ? cleanRaw.slice(0, 32) + '…' : cleanRaw;
     const harmStep = compiledSteps.find((st) => st.selfHarm);
+    const fusionStep = compiledSteps.find((st) => st.fusionReaction);
 
     return {
       valid: true,
@@ -2318,6 +2465,7 @@
       displayName,
       ...headStep,
       isDefineOnly,
+      fusionReaction: headStep.fusionReaction || (fusionStep ? fusionStep.fusionReaction : null),
       steps: compiledSteps,
       stepCount: compiledSteps.length,
       tags: parsed.tags,
@@ -2344,6 +2492,21 @@
     fire_tornado:   { id: 'fire_tornado',   name: 'ОГНЕННЫЙ СМЕРЧ!',  accent: '#fb7185', desc: 'seli + kon: расширяющийся огненный вихрь' },
     magma_quake:    { id: 'magma_quake',    name: 'МАГМОВЫЙ РАЗЛОМ!', accent: '#f59e0b', desc: 'seli + kiwen: взрыв лавы и оглушение' },
   };
+
+  function findElementFusion(realElements) {
+    if (!realElements || realElements.length < 2) return null;
+    const has = (el) => realElements.includes(el);
+    if (has('ice') && has('lightning')) return REACTIONS.superconduct;
+    if (has('fire') && has('ice')) return REACTIONS.thermo;
+    if (has('fire') && has('lightning')) return REACTIONS.overload;
+    if (has('poison') && (has('fire') || has('lightning'))) return REACTIONS.acid_blast;
+    if (has('water') && has('lightning')) return REACTIONS.electroshock;
+    if (has('water') && has('ice')) return REACTIONS.deep_freeze;
+    if (has('fire') && has('wind')) return REACTIONS.fire_tornado;
+    if (has('fire') && has('earth')) return REACTIONS.magma_quake;
+    if (has('void') && realElements.some((e) => e !== 'void' && e !== 'light')) return REACTIONS.void_detonation;
+    return null;
+  }
 
   function checkReaction(enemyStatuses, incomingElement) {
     if (!enemyStatuses || !incomingElement || incomingElement === 'arcane' || incomingElement === 'light') {
@@ -2420,6 +2583,8 @@
     TOKI_LEXICON,
     TOKI_WORDS,
     REACTIONS,
+    COMPOUND_PHRASES,
+    COMPOUND_LIST,
     EXAMPLE_SPELLS,
     USER_FUNCTIONS,
     defineFunction,

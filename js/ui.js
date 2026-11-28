@@ -41,6 +41,7 @@
         lexSearch: $('lex-search'),
         lexWords: $('lex-words'),
         lexReactions: $('lex-reactions'),
+        lexCompounds: $('lex-compounds'),
         lexExamples: $('lex-examples'),
         goWave: $('go-wave'),
         goCrafted: $('go-crafted'),
@@ -299,12 +300,18 @@
           }
           const badge = t.role === 'head'
             ? '<em class="head-badge">ОСН</em>'
-            : t.role === 'pi_group'
-              ? '<em class="pi-badge">PI</em>'
-              : '';
+            : t.role === 'compound'
+              ? '<em class="compound-badge">СОЧ</em>'
+              : t.role === 'pi_group'
+                ? '<em class="pi-badge">PI</em>'
+                : '';
           return `<span class="tag-chip" style="border-color:${t.color};color:${t.color}">${t.svg}${badge}<strong>${t.word}</strong> <small>${t.ru}</small></span>`;
         })
         .join('');
+
+      if (preview.fusionReaction) {
+        chips += `<span class="tag-fusion" style="border-color:${preview.fusionReaction.accent};color:${preview.fusionReaction.accent}">✦ СЛИЯНИЕ: ${preview.fusionReaction.name}</span>`;
+      }
 
       if (preview.selfHarm) {
         chips += `<span class="tag-danger">☠ ФРЕНДЛИ ФАЕР: ${preview.selfHarmReason}</span>`;
@@ -369,6 +376,36 @@
             </div>`;
         })
         .join('');
+
+      this._renderCompoundsGrid(q);
+    }
+
+    _renderCompoundsGrid(q) {
+      if (!this.els.lexCompounds) return;
+      const { COMPOUND_LIST } = Runecaster.Spells;
+      const list = (COMPOUND_LIST || []).filter((c) => {
+        if (!q) return true;
+        return c.key.includes(q) || c.name.toLowerCase().includes(q) || c.els.some((el) => el.includes(q));
+      });
+      this.els.lexCompounds.innerHTML = list
+        .map((c) => `<button type="button" class="example-btn" data-example="${c.key}"><strong>${c.key}</strong> — <span>${c.name}</span></button>`)
+        .join('');
+      this.els.lexCompounds.querySelectorAll('[data-example]').forEach((btn) => {
+        btn.addEventListener('click', () => this._applyExamplePhrase(btn.getAttribute('data-example')));
+      });
+    }
+
+    _applyExamplePhrase(txt) {
+      if (this.els.spellInput) {
+        this.els.spellInput.value = txt;
+        this.updateLivePreview();
+      }
+      if (this.engine.mode === 'sandbox') {
+        this.engine.state = 'playing';
+        this.syncState('playing');
+        this.engine.submitSpellDescription(txt);
+        if (this.els.spellInput) this.els.spellInput.value = '';
+      }
     }
 
     _populateLexicon(query) {
@@ -393,19 +430,7 @@
         ).join('');
 
         this.els.lexExamples.querySelectorAll('[data-example]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const txt = btn.getAttribute('data-example');
-            if (this.els.spellInput) {
-              this.els.spellInput.value = txt;
-              this.updateLivePreview();
-            }
-            if (this.engine.mode === 'sandbox') {
-              this.engine.state = 'playing';
-              this.syncState('playing');
-              this.engine.submitSpellDescription(txt);
-              if (this.els.spellInput) this.els.spellInput.value = '';
-            }
-          });
+          btn.addEventListener('click', () => this._applyExamplePhrase(btn.getAttribute('data-example')));
         });
       }
     }

@@ -304,11 +304,12 @@
       for (let i = 0; i < engine.minions.length; i++) {
         const m = engine.minions[i];
         const bob = Math.sin(engine.time * 7 + m.id) * 3;
-        this._drawShadow(ctx, m.x, m.y, 12);
+        const sz = Math.max(28, Math.round(m.radius * 2.5));
+        this._drawShadow(ctx, m.x, m.y, Math.max(12, m.radius * 0.85));
         ctx.save();
         const img = tex && tex.getTinted('minion', m.color);
         if (img) {
-          ctx.drawImage(img, m.x - 18, m.y - 18 + bob, 36, 36);
+          ctx.drawImage(img, m.x - sz / 2, m.y - sz / 2 + bob, sz, sz);
         }
         ctx.fillStyle = m.color;
         ctx.fillRect(m.x - 12, m.y + m.radius + 5, 24 * Math.max(0, m.life / m.maxLife), 3);
