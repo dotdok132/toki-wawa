@@ -241,12 +241,19 @@
       const raw = inp.value;
       const trimmed = raw.trim();
 
-      // Autocomplete suggestions for current partial word
+      // Autocomplete suggestions for current partial word + user-defined macros
       if (this.els.liveSuggest) {
-        const trailingMatch = raw.match(/([a-zA-Z]+)$/);
+        const trailingMatch = raw.match(/([a-zA-Z0-9_-]+)$/);
         const partial = trailingMatch ? trailingMatch[1].toLowerCase() : '';
-        const suggestions = partial.length >= 1 ? Runecaster.Spells.suggestWords(partial) : [];
-        if (suggestions.length > 0 && !Runecaster.Spells.TOKI_LEXICON[partial]) {
+        const fnMatches = partial.length >= 1
+          ? Object.keys(Runecaster.Spells.USER_FUNCTIONS || {})
+              .filter((fn) => fn.startsWith(partial))
+              .map((fn) => ({ word: fn, ru: `функция: ${Runecaster.Spells.USER_FUNCTIONS[fn]}` }))
+          : [];
+        const wordSuggestions = partial.length >= 1 ? Runecaster.Spells.suggestWords(partial) : [];
+        const suggestions = fnMatches.concat(wordSuggestions).slice(0, 6);
+        const exactFn = Runecaster.Spells.USER_FUNCTIONS && Runecaster.Spells.USER_FUNCTIONS[partial];
+        if (suggestions.length > 0 && !Runecaster.Spells.TOKI_LEXICON[partial] && !exactFn) {
           this.els.liveSuggest.innerHTML = suggestions
             .map(
               (s) => `<button type="button" class="suggest-chip" data-suggest="${s.word}"><strong>${s.word}</strong> <span>${s.ru}</span></button>`
@@ -256,7 +263,7 @@
             btn.addEventListener('mousedown', (ev) => {
               ev.preventDefault();
               const chosen = btn.getAttribute('data-suggest');
-              inp.value = raw.replace(/([a-zA-Z]+)$/, chosen + ' ');
+              inp.value = raw.replace(/([a-zA-Z0-9_-]+)$/, chosen + ' ');
               inp.focus();
               this.updateLivePreview();
             });
@@ -318,7 +325,15 @@
       const isGlobal = (preview.steps && preview.steps.some((st) => st.modifiers && st.modifiers.global)) || (preview.modifiers && preview.modifiers.global);
       const globalLabel = isGlobal ? ' · ВСЯ АРЕНА' : '';
       const dangerLabel = preview.selfHarm ? ' · ☠ ПО СЕБЕ' : isMajorErr ? ' · ☠ СРЫВ' : '';
-      this.els.liveStats.textContent = `Урон ${preview.damage} · ${preview.brewTime.toFixed(1)}с · ${preview.charges} зар. · ${preview.manaCost}м${stepLabel}${globalLabel}${dangerLabel}`;
+      if (preview.isDefineOnly) {
+        this.els.liveStats.textContent = `Функция «${preview.fnName}» · Enter сохранит без траты слота`;
+      } else if (preview.kind === 'mutate' && preview.stepCount === 1) {
+        this.els.liveStats.textContent = `Мутация (${preview.selector ? preview.selector.label : 'ni'}) · ${preview.brewTime.toFixed(1)}с · ${preview.manaCost}м${dangerLabel}`;
+      } else if (preview.kind === 'hook' && preview.stepCount === 1) {
+        this.els.liveStats.textContent = `Хук (${preview.event}) · ${preview.brewTime.toFixed(1)}с · ${preview.manaCost}м${dangerLabel}`;
+      } else {
+        this.els.liveStats.textContent = `Урон ${preview.damage} · ${preview.brewTime.toFixed(1)}с · ${preview.charges} зар. · ${preview.manaCost}м${stepLabel}${globalLabel}${dangerLabel}`;
+      }
     }
 
     _renderWordsGrid(query) {

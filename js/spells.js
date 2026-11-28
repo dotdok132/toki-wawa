@@ -390,6 +390,44 @@
 
   const CREATION_VERBS = new Set(['pana', 'pali', 'wile', 'jo', 'sitelen', 'open', 'toki']);
 
+  const USER_FUNCTIONS = {};
+
+  function defineFunction(name, rawBody) {
+    const cleanName = String(name || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const cleanBody = String(rawBody || '').trim();
+    if (!cleanName || !cleanBody) return false;
+    USER_FUNCTIONS[cleanName] = cleanBody;
+    return true;
+  }
+
+  function clearUserFunctions() {
+    Object.keys(USER_FUNCTIONS).forEach((k) => { delete USER_FUNCTIONS[k]; });
+  }
+
+  const ENTITY_NOUN_TO_KIND = {
+    sike: 'projectile',
+    lipu: 'projectile',
+    lupa: 'zone',
+    supa: 'zone',
+    ko: 'zone',
+    ilo: 'turret',
+    jan: 'turret',
+    sinpin: 'wall',
+    leko: 'wall',
+    poki: 'mine',
+    soko: 'mine',
+    sitelen: 'mine',
+    akesi: 'minion',
+    waso: 'minion',
+    pipi: 'minion',
+    soweli: 'minion',
+    kala: 'minion',
+    kijetesantakalu: 'minion',
+    mama: 'minion',
+    kiwen: 'meteor',
+    mun: 'meteor',
+  };
+
   const HARMFUL_SELF_VERBS = new Set([
     'moli', 'seli', 'lete', 'pakala', 'utala', 'kipisi', 'wawa', 'pimeja', 'lupa',
     'jaki', 'soko', 'ike', 'anpa', 'lape', 'pini', 'kiwen', 'monsuta', 'weka',
@@ -405,10 +443,177 @@
     return predHead.negated ? HARMFUL_SELF_NEGATIONS.has(w) : HARMFUL_SELF_VERBS.has(w);
   }
 
-  function validateTokiGrammar(resolved, unknownWords) {
+  function splitStatements(rawText) {
+    const text = String(rawText || '').trim();
+    const parts = [];
+    let cur = '';
+    let depth = 0;
+    let parenError = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '(') {
+        depth++;
+        cur += ch;
+      } else if (ch === ')') {
+        depth--;
+        if (depth < 0) {
+          parenError = true;
+          depth = 0;
+        }
+        cur += ch;
+      } else if ((ch === ';' || ch === '.') && depth === 0) {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (depth !== 0) parenError = true;
+    if (cur.trim()) parts.push(cur.trim());
+    return { parts, parenError };
+  }
+
+  function stripOuterParens(str) {
+    let s = String(str || '').trim();
+    while (s.startsWith('(') && s.endsWith(')')) {
+      let depth = 0;
+      let wrapsAll = true;
+      for (let i = 0; i < s.length; i++) {
+        if (s[i] === '(') depth++;
+        else if (s[i] === ')') depth--;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
+      if (!wrapsAll) break;
+      s = s.slice(1, -1).trim();
+    }
+    return s;
+  }
+
+  function splitTopLevelLa(stmtText) {
+    const text = stripOuterParens(stmtText);
+    const chunks = [];
+    let cur = '';
+    let depth = 0;
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === '(') {
+        depth++;
+        cur += ch;
+        i++;
+      } else if (ch === ')') {
+        depth = Math.max(0, depth - 1);
+        cur += ch;
+        i++;
+      } else if (depth === 0 && /\s/.test(ch)) {
+        cur += ch;
+        i++;
+      } else if (depth === 0 && /[a-zA-Z0-9_-]/.test(ch)) {
+        let j = i;
+        while (j < text.length && /[a-zA-Z0-9_-]/.test(text[j])) j++;
+        const word = text.slice(i, j);
+        const beforeOk = i === 0 || !/[a-zA-Z0-9_-]/.test(text[i - 1]);
+        const afterOk = j === text.length || !/[a-zA-Z0-9_-]/.test(text[j]);
+        if (beforeOk && afterOk && word.toLowerCase() === 'la') {
+          if (cur.trim()) chunks.push(cur.trim());
+          cur = '';
+        } else {
+          cur += word;
+        }
+        i = j;
+      } else {
+        cur += ch;
+        i++;
+      }
+    }
+    if (cur.trim()) chunks.push(cur.trim());
+    return chunks;
+  }
+
+  function expandStatementMacros(stmtText, depth, state) {
+    const clean = String(stmtText || '').trim();
+    if (!clean) return '';
+    if (Object.keys(USER_FUNCTIONS).length === 0) return clean;
+
+    const tokens = clean.match(/[a-zA-Z0-9_-]+|[();.]/g) || [];
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const low = tok.toLowerCase();
+      const prev = i > 0 ? tokens[i - 1].toLowerCase() : '';
+      if (low === 'nasin' && i + 1 < tokens.length && USER_FUNCTIONS[tokens[i + 1].toLowerCase()]) {
+        continue;
+      }
+      if (prev !== 'nimi' && USER_FUNCTIONS[low]) {
+        if (depth >= 4) {
+          state.recursionError = true;
+          out.push(tok);
+        } else {
+          const expanded = expandStatementMacros(USER_FUNCTIONS[low], depth + 1, state);
+          if (/[;.]/.test(expanded)) {
+            out.push(`(${expanded})`);
+          } else {
+            out.push(expanded);
+          }
+        }
+      } else {
+        out.push(tok);
+      }
+    }
+    return out.join(' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+([;.])/g, '$1');
+  }
+
+  function resolveClauseTokens(clauseText) {
+    const cleaned = String(clauseText || '')
+      .toLowerCase()
+      .replace(/[()]/g, ' ')
+      .replace(/[^a-z0-9_\s-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return { rawTokens: [], resolved: [], unknownWords: [], danglingNimi: false };
+    const rawTokens = cleaned.split(' ');
+    const resolved = [];
+    const unknownWords = [];
+    let danglingNimi = false;
+
+    for (let i = 0; i < rawTokens.length; i++) {
+      const tok = rawTokens[i];
+      if (!tok) continue;
+      if (i > 0 && rawTokens[i - 1] === 'nimi') {
+        resolved.push({
+          raw: tok,
+          isIdentifier: true,
+          name: tok,
+          entry: { word: tok, ru: `имя «${tok}»`, cat: 'identifier', head: {}, mod: {} },
+          corrected: false,
+        });
+        continue;
+      }
+      if (tok === 'nimi' && i === rawTokens.length - 1) {
+        danglingNimi = true;
+      }
+      const found = resolveTokiWord(tok);
+      if (found) {
+        resolved.push({ raw: tok, isIdentifier: false, entry: found.entry, corrected: found.corrected });
+      } else {
+        unknownWords.push(tok);
+      }
+    }
+    return { rawTokens, resolved, unknownWords, danglingNimi };
+  }
+
+  function validateTokiGrammar(resolved, unknownWords, extraErrors = []) {
     const reasons = [];
     let hasMajor = false;
     let hasMinor = false;
+
+    for (let i = 0; i < extraErrors.length; i++) {
+      hasMajor = true;
+      reasons.push(extraErrors[i]);
+    }
 
     if (unknownWords.length > 0) {
       hasMajor = true;
@@ -421,7 +626,7 @@
       reasons.push(`Опечатка: ${typos.map((t) => `${t.raw}→${t.entry.word}`).join(', ')}`);
     }
 
-    const rawWords = resolved.map((t) => t.entry.word);
+    const rawWords = resolved.map((t) => (t.isIdentifier ? '__id__' : t.entry.word));
     if (rawWords.length > 0) {
       if (rawWords[0] === 'la' || rawWords[rawWords.length - 1] === 'la') {
         hasMajor = true;
@@ -505,6 +710,59 @@
       severity: hasMajor ? 'major' : hasMinor ? 'minor' : 'none',
       reasons: deduped,
     };
+  }
+
+  function parseObjectSelector(tokens) {
+    if (!tokens || tokens.length === 0) return null;
+    const words = tokens.map((t) => t.entry.word);
+
+    if (words.length === 1 && words[0] === 'ni' && !tokens[0].negated) {
+      return { mode: 'last', kind: null, tokiWord: null, tag: null, label: 'ni' };
+    }
+    if (words.length === 2 && words[0] === 'ijo' && words[1] === 'ni' && !tokens[1].negated) {
+      return { mode: 'last', kind: null, tokiWord: null, tag: null, label: 'ijo ni' };
+    }
+
+    const nimiIdx = tokens.findIndex((t) => !t.isIdentifier && t.entry.word === 'nimi');
+    if (nimiIdx >= 0 && nimiIdx + 1 < tokens.length && tokens[nimiIdx + 1].isIdentifier) {
+      const idTok = tokens[nimiIdx + 1];
+      const optKind = nimiIdx > 0 && ENTITY_NOUN_TO_KIND[tokens[0].entry.word] ? ENTITY_NOUN_TO_KIND[tokens[0].entry.word] : null;
+      return {
+        mode: 'tag',
+        kind: optKind,
+        tokiWord: optKind ? tokens[0].entry.word : null,
+        tag: idTok.name,
+        label: `nimi ${idTok.name}`,
+      };
+    }
+
+    const firstWord = words[0];
+    const kind = ENTITY_NOUN_TO_KIND[firstWord];
+    if (kind && tokens.length >= 2) {
+      const second = words[1];
+      if (second === 'ni' && !tokens[1].negated) {
+        return { mode: 'kind_nearest', kind, tokiWord: firstWord, tag: null, label: `${firstWord} ni` };
+      }
+      if ((second === 'ale' || second === 'ali') && !tokens[1].negated && firstWord !== 'jan') {
+        return { mode: 'kind_all', kind, tokiWord: firstWord, tag: null, label: `${firstWord} ${second}` };
+      }
+    }
+
+    return null;
+  }
+
+  function extractInlineTag(tokens) {
+    const clean = [];
+    let tag = null;
+    for (let i = 0; i < tokens.length; i++) {
+      if (!tokens[i].isIdentifier && tokens[i].entry.word === 'nimi' && i + 1 < tokens.length && tokens[i + 1].isIdentifier) {
+        tag = tokens[i + 1].name;
+        i++;
+      } else {
+        clean.push(tokens[i]);
+      }
+    }
+    return { clean, tag };
   }
 
   function groupNegations(resolved) {
@@ -660,10 +918,252 @@
     return [clauseTokens];
   }
 
+  const LOOP_NUMBERS = { wan: 1, tu: 2, luka: 5, mute: 6 };
+
+  function matchLoopHeader(grouped) {
+    if (!grouped || grouped.length < 2) return null;
+    if (grouped[0].entry.word !== 'tenpo' || grouped[0].negated) return null;
+    let sum = 0;
+    for (let i = 1; i < grouped.length; i++) {
+      const w = grouped[i].entry.word;
+      if (!LOOP_NUMBERS[w] || grouped[i].negated) return null;
+      sum += LOOP_NUMBERS[w];
+    }
+    if (sum < 2) return null;
+    return { count: Math.min(8, sum) };
+  }
+
+  function matchRuntimeCondition(grouped) {
+    if (!grouped || grouped.length === 0) return null;
+    const words = grouped.map((t) => t.entry.word);
+    const lastTok = grouped[grouped.length - 1];
+    const hasTailAla = Boolean(lastTok && lastTok.hasAlaAfter);
+    const joined = grouped.map((t) => t.entry.word + (t.hasAlaAfter ? '_ala' : '')).join(' ');
+
+    const stripTrailAla = (ws) => (ws.length > 1 && ws[ws.length - 1] === 'ala' ? ws.slice(0, -1) : ws);
+    if (joined === 'mi pakala' || joined === 'mi lili' || joined === 'sijelo mi li lili') {
+      return { type: 'low_hp', negated: false, note: 'если мало HP' };
+    }
+    if (joined === 'mi pakala_ala' || joined === 'mi lili_ala' || joined === 'sijelo mi li lili_ala') {
+      return { type: 'low_hp', negated: true, note: 'если HP в норме' };
+    }
+    if (joined === 'wawa mi li lili' || joined === 'wawa lili') {
+      return { type: 'low_mana', negated: false, note: 'если мало маны' };
+    }
+    if (joined === 'wawa mi li lili_ala' || joined === 'wawa lili_ala') {
+      return { type: 'low_mana', negated: true, note: 'если много маны' };
+    }
+    if (joined === 'monsuta mute' || joined === 'jan jaki mute' || joined === 'ona mute') {
+      return { type: 'many_enemies', negated: false, note: 'если врагов ≥5' };
+    }
+    if (joined === 'monsuta mute_ala' || joined === 'jan jaki mute_ala' || joined === 'ona mute_ala') {
+      return { type: 'many_enemies', negated: true, note: 'если врагов <5' };
+    }
+    if (joined === 'monsuta suli' || joined === 'jan suli') {
+      return { type: 'has_boss', negated: false, note: 'если есть босс' };
+    }
+    if (joined === 'monsuta suli_ala' || joined === 'jan suli_ala') {
+      return { type: 'has_boss', negated: true, note: 'если нет босса' };
+    }
+    if (joined === 'monsuta poka' || joined === 'ona poka' || joined === 'poka mi') {
+      return { type: 'enemy_near', negated: false, note: 'если враг рядом' };
+    }
+    if (joined === 'monsuta poka_ala' || joined === 'ona poka_ala' || joined === 'poka mi_ala') {
+      return { type: 'enemy_near', negated: true, note: 'если рядом чисто' };
+    }
+
+    // `<selector> lon` or `<noun> lon` (with optional `ala`)
+    const lonIdx = words.indexOf('lon');
+    if (lonIdx >= 1 && lonIdx === grouped.length - 1) {
+      const targetSlice = grouped.slice(0, lonIdx);
+      const neg = Boolean(grouped[lonIdx].negated || hasTailAla);
+      let sel = parseObjectSelector(targetSlice);
+      if (!sel && targetSlice.length === 1 && ENTITY_NOUN_TO_KIND[targetSlice[0].entry.word]) {
+        const w = targetSlice[0].entry.word;
+        sel = { mode: 'kind_all', kind: ENTITY_NOUN_TO_KIND[w], tokiWord: w, label: w };
+      }
+      if (sel) {
+        return {
+          type: 'obj_exists',
+          selector: sel,
+          negated: neg,
+          note: neg ? `если нет ${sel.label}` : `если есть ${sel.label}`,
+        };
+      }
+    }
+    void stripTrailAla;
+    return null;
+  }
+
+  const HOOK_EVENT_MAP = {
+    pakala: { event: 'hit', note: 'при попадании' },
+    pini: { event: 'expire', note: 'при исчезновении' },
+    moli: { event: 'expire', note: 'при исчезновении' },
+    tenpo: { event: 'tick', note: 'по таймеру' },
+    poka: { event: 'near', note: 'рядом с врагом' },
+  };
+
+  function matchHookHeader(grouped) {
+    if (!grouped || grouped.length < 3) return null;
+    const liIdx = grouped.findIndex((t) => !t.isIdentifier && t.entry.word === 'li' && !t.negated);
+    if (liIdx <= 0 || liIdx >= grouped.length - 1) return null;
+    const subj = grouped.slice(0, liIdx);
+    const pred = grouped.slice(liIdx + 1);
+    const sel = parseObjectSelector(subj);
+    if (!sel) return null;
+    const evWord = pred[0].entry.word;
+    const evSpec = HOOK_EVENT_MAP[evWord];
+    if (!evSpec) return null;
+    return { selector: sel, event: evSpec.event, note: `${sel.label}: ${evSpec.note}` };
+  }
+
+  function buildMutateStep(selector, predTokens, prepTokens) {
+    const ops = [];
+    const elements = [];
+    const modifiers = {};
+    const tags = [];
+    let transmuteForm = null;
+    let transmuteWord = null;
+
+    const addOp = (op) => { if (!ops.includes(op)) ops.push(op); };
+    const addEl = (elId) => { if (elId && ELEMENTS[elId] && !elements.includes(elId)) elements.push(elId); };
+    const addMods = (list) => {
+      if (!list) return;
+      for (let i = 0; i < list.length; i++) modifiers[list[i]] = true;
+    };
+
+    for (let i = 0; i < predTokens.length; i++) {
+      const tok = predTokens[i];
+      if (tok.isIdentifier) continue;
+      const w = tok.entry.word;
+      if (['o', 'li', 'pi', 'e', 'en'].includes(w)) continue;
+      if (w === 'suli') addOp('enlarge');
+      else if (w === 'epiku') addOp('colossal');
+      else if (w === 'lili') addOp('shrink');
+      else if (w === 'tawa') addOp(tok.negated ? 'freeze' : 'redirect');
+      else if (w === 'awen') addOp(tok.negated ? 'dismiss' : 'buff');
+      else if (w === 'alasa') addOp('homing');
+      else if (w === 'kama') addOp('return');
+      else if (w === 'sike' || w === 'jo') addOp('orbit');
+      else if (w === 'tu' || w === 'sin' || w === 'sama' || w === 'mute') addOp('clone');
+      else if (w === 'pakala' || w === 'moli' || w === 'pini') addOp('detonate');
+      else if (w === 'weka') addOp('dismiss');
+      else if (w === 'ante') addOp('transmute');
+      else if (w === 'wawa') {
+        addOp('buff');
+        addOp('imbue');
+        addEl('lightning');
+        addMods(['power']);
+      } else if (w === 'namako' || w === 'pona') {
+        addOp('buff');
+      } else if (tok.entry.cat === 'element' || (tok.entry.mod && tok.entry.mod.el)) {
+        const elId = (tok.entry.head && tok.entry.head.el) || (tok.entry.mod && tok.entry.mod.el);
+        if (elId) {
+          addEl(elId);
+          addOp('imbue');
+        }
+        if (tok.entry.mod && tok.entry.mod.mods) addMods(tok.entry.mod.mods);
+      } else if (tok.entry.mod && tok.entry.mod.mods) {
+        addMods(tok.entry.mod.mods);
+        addOp('buff');
+      }
+    }
+
+    if (prepTokens && prepTokens.length > 0) {
+      let curPrep = null;
+      for (let i = 0; i < prepTokens.length; i++) {
+        const tok = prepTokens[i];
+        const w = tok.entry.word;
+        if (PREPOSITIONS.has(w) && !tok.negated) {
+          curPrep = w;
+          continue;
+        }
+        if (curPrep === 'tawa') {
+          if (w === 'ona') addOp('homing');
+          else if (w === 'mi') addOp('return');
+          else if (w === 'weka') addOp('redirect');
+          else if ((ops.includes('transmute') || !ops.length) && ENTITY_NOUN_TO_KIND[w]) {
+            addOp('transmute');
+            transmuteWord = w;
+            transmuteForm = ENTITY_NOUN_TO_KIND[w];
+          } else {
+            const elId = (tok.entry.head && tok.entry.head.el) || (tok.entry.mod && tok.entry.mod.el);
+            if (elId) {
+              addEl(elId);
+              addOp('imbue');
+            }
+          }
+        }
+      }
+    }
+
+    if (ops.length === 0) addOp('buff');
+
+    const opLabels = {
+      enlarge: 'увеличить',
+      colossal: 'гигант',
+      shrink: 'уменьшить',
+      imbue: 'стихия',
+      redirect: 'направить',
+      homing: 'навести',
+      return: 'к себе',
+      freeze: 'заморозить',
+      orbit: 'на орбиту',
+      clone: 'клонировать',
+      detonate: 'взорвать',
+      dismiss: 'убрать',
+      buff: 'усилить',
+      transmute: transmuteWord ? `в ${transmuteWord}` : 'превратить',
+    };
+    const opText = ops.map((o) => opLabels[o] || o).join(', ');
+    const mainColor = ops.includes('detonate')
+      ? '#f43f5e'
+      : ops.includes('transmute')
+        ? '#c084fc'
+        : elements.length && ELEMENTS[elements[0]]
+          ? ELEMENTS[elements[0]].color
+          : '#22d3ee';
+
+    tags.push({
+      word: selector.label,
+      ru: `цель: ${selector.label}`,
+      role: 'mod',
+      color: '#22d3ee',
+      svg: getGlyphSvg(selector.tokiWord || 'ni'),
+    });
+    tags.push({
+      word: predTokens.map((t) => t.entry.word + (t.hasAlaAfter ? ' ala' : '')).join(' '),
+      ru: opText,
+      role: 'head',
+      color: mainColor,
+      svg: getGlyphSvg((predTokens[0] && predTokens[0].entry.word) || 'ante'),
+    });
+
+    return {
+      kind: 'mutate',
+      selector,
+      ops,
+      elements,
+      primaryElement: elements[0] || 'arcane',
+      form: transmuteForm || 'blast',
+      transmuteForm,
+      transmuteWord,
+      modifiers,
+      rawCount: 1,
+      tags,
+      piIntensify: false,
+      selfHarm: false,
+      selfHarmReason: '',
+      colorOverride: mainColor,
+    };
+  }
+
   function parseSingleClause(grouped) {
     const elements = [];
     const modifiers = {};
     let form = 'projectile';
+    let headWord = null;
+    let stepTag = null;
     let numSum = 0;
     let inNumChain = false;
     let extraCount = 0;
@@ -753,6 +1253,7 @@
       }
       const h = entry.head;
       form = h.form || 'projectile';
+      if (!headWord) headWord = w;
       if (h.el) addEl(h.el);
       if (h.mods) addMods(h.mods);
       if (h.count && h.count > 1) extraCount = Math.max(extraCount, h.count - 1);
@@ -1085,11 +1586,21 @@
 
       const predHead = predTokens.find((t) => !['o', 'li', 'pi'].includes(t.entry.word)) || predTokens[0];
       const predWord = predHead ? predHead.entry.word : 'pana';
+      const objSelector = !CREATION_VERBS.has(predWord) ? parseObjectSelector(objTokens) : null;
+
+      if (objSelector && predHead) {
+        return buildMutateStep(objSelector, predTokens, prepTokens);
+      }
+
       const targetKind = classifyObjectTarget(objTokens, predWord);
 
       if ((targetKind === 'enemy' || targetKind === 'self') && predHead) {
         applyTargetPredicate(targetKind, predTokens, objTokens, 'e', prepTokens, false);
       } else {
+        const extracted = extractInlineTag(objTokens);
+        const cleanObjTokens = extracted.clean;
+        if (extracted.tag) stepTag = extracted.tag;
+
         const verbMods = [];
         predTokens.forEach((t) => {
           const pw = t.entry.word;
@@ -1102,9 +1613,12 @@
         });
         if (verbMods.length > 0) applyModifierSequence(verbMods);
         tags.push({ word: 'e', ru: 'объект', role: 'grammar', color: '#94a3b8', svg: getGlyphSvg('e') });
-        if (objTokens.length > 0) {
-          applyHeadToken(objTokens[0]);
-          if (objTokens.length > 1) applyModifierSequence(objTokens.slice(1));
+        if (cleanObjTokens.length > 0) {
+          applyHeadToken(cleanObjTokens[0]);
+          if (cleanObjTokens.length > 1) applyModifierSequence(cleanObjTokens.slice(1));
+        }
+        if (stepTag) {
+          tags.push({ word: `nimi ${stepTag}`, ru: 'имя объекта', role: 'mod', color: '#22d3ee', svg: getGlyphSvg('nimi') });
         }
         applyPrepositions(prepTokens, 'object');
       }
@@ -1140,6 +1654,10 @@
         }
         const predTokens = afterSplit.slice(0, prepStart);
         const prepTokens = afterSplit.slice(prepStart);
+        const subjSelector = parseObjectSelector(subjTokens);
+        if (subjSelector && predTokens.length > 0) {
+          return buildMutateStep(subjSelector, predTokens, prepTokens);
+        }
         const predHead = predTokens.find((t) => !['o', 'li', 'pi'].includes(t.entry.word)) || predTokens[0];
         const predWord = predHead ? predHead.entry.word : 'pana';
         const subjKind = classifyObjectTarget(subjTokens, predWord);
@@ -1175,10 +1693,14 @@
       }
 
       if (!handledClause) {
-        // Intransitive clause (`sike pi seli mute`, `tawa`, `sike seli tan sewi`, etc.)
+        // Intransitive clause (`sike pi seli mute`, `tawa`, `akesi seli nimi a`, etc.)
+        const extracted = extractInlineTag(grouped);
+        const cleanGrouped = extracted.clean;
+        if (extracted.tag) stepTag = extracted.tag;
+
         let headIdx = -1;
-        for (let i = 0; i < grouped.length; i++) {
-          const w = grouped[i].entry.word;
+        for (let i = 0; i < cleanGrouped.length; i++) {
+          const w = cleanGrouped[i].entry.word;
           if (!['o', 'li', 'e', 'la', 'en', 'pi'].includes(w)) {
             headIdx = i;
             break;
@@ -1186,21 +1708,26 @@
         }
         if (headIdx === -1) headIdx = 0;
 
-        for (let i = 0; i < headIdx; i++) {
-          tags.push({ word: grouped[i].entry.word, ru: grouped[i].entry.ru, role: 'grammar', color: '#94a3b8', svg: getGlyphSvg(grouped[i].entry.word) });
-        }
-        applyHeadToken(grouped[headIdx]);
-
-        const tail = grouped.slice(headIdx + 1);
-        let prepStart = tail.length;
-        for (let i = 0; i < tail.length; i++) {
-          if (PREPOSITIONS.has(tail[i].entry.word) && !tail[i].negated) {
-            prepStart = i;
-            break;
+        if (cleanGrouped.length > 0) {
+          for (let i = 0; i < headIdx; i++) {
+            tags.push({ word: cleanGrouped[i].entry.word, ru: cleanGrouped[i].entry.ru, role: 'grammar', color: '#94a3b8', svg: getGlyphSvg(cleanGrouped[i].entry.word) });
           }
+          applyHeadToken(cleanGrouped[headIdx]);
+
+          const tail = cleanGrouped.slice(headIdx + 1);
+          let prepStart = tail.length;
+          for (let i = 0; i < tail.length; i++) {
+            if (PREPOSITIONS.has(tail[i].entry.word) && !tail[i].negated) {
+              prepStart = i;
+              break;
+            }
+          }
+          applyModifierSequence(tail.slice(0, prepStart));
+          applyPrepositions(tail.slice(prepStart), 'object');
         }
-        applyModifierSequence(tail.slice(0, prepStart));
-        applyPrepositions(tail.slice(prepStart), 'object');
+        if (stepTag) {
+          tags.push({ word: `nimi ${stepTag}`, ru: 'имя объекта', role: 'mod', color: '#22d3ee', svg: getGlyphSvg('nimi') });
+        }
       }
     }
 
@@ -1215,9 +1742,12 @@
     if (elements.length === 0) elements.push('arcane');
 
     return {
+      kind: 'spell',
       elements,
       primaryElement: elements[0],
       form,
+      headWord,
+      tag: stepTag,
       modifiers,
       rawCount,
       tags,
@@ -1228,13 +1758,8 @@
   }
 
   function parseTokiPona(rawText) {
-    const cleaned = String(rawText || '')
-      .toLowerCase()
-      .replace(/[^a-z\s-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (!cleaned) {
+    const rawTrimmed = String(rawText || '').trim();
+    if (!rawTrimmed) {
       return {
         valid: false,
         steps: [],
@@ -1244,76 +1769,244 @@
       };
     }
 
-    const rawTokens = cleaned.split(' ');
-    const resolved = [];
-    const unknownWords = [];
+    const allUnknown = [];
+    const extraErrors = [];
+    const grammarReasons = [];
+    let hasMajor = false;
+    let hasMinor = false;
+    const macroState = { recursionError: false };
 
-    for (let i = 0; i < rawTokens.length; i++) {
-      const tok = rawTokens[i];
-      if (!tok) continue;
-      const found = resolveTokiWord(tok);
-      if (found) {
-        resolved.push({ raw: tok, entry: found.entry, corrected: found.corrected });
-      } else {
-        unknownWords.push(tok);
+    const recordGrammar = (res) => {
+      if (!res || res.severity === 'none') return;
+      if (res.severity === 'major') hasMajor = true;
+      else if (res.severity === 'minor') hasMinor = true;
+      for (let i = 0; i < res.reasons.length; i++) {
+        if (!grammarReasons.includes(res.reasons[i])) grammarReasons.push(res.reasons[i]);
       }
+    };
+
+    const resolveAndTrack = (clauseText) => {
+      const r = resolveClauseTokens(clauseText);
+      for (let i = 0; i < r.unknownWords.length; i++) {
+        allUnknown.push(r.unknownWords[i]);
+      }
+      const clauseExtras = r.danglingNimi ? ['После «nimi» нужно имя'] : [];
+      recordGrammar(validateTokiGrammar(r.resolved, r.unknownWords, clauseExtras));
+      if (r.resolved.length === 0) return [];
+      return groupNegations(r.resolved);
+    };
+
+    const parseBlock = (blockText, depth) => {
+      const splitRes = splitStatements(stripOuterParens(blockText));
+      if (splitRes.parenError) {
+        hasMajor = true;
+        if (!extraErrors.includes('Незакрытая скобка «( )»')) extraErrors.push('Незакрытая скобка «( )»');
+      }
+
+      const localSteps = [];
+      for (let s = 0; s < splitRes.parts.length; s++) {
+        const rawStmt = splitRes.parts[s];
+        const defMatch = rawStmt.match(/^nasin\s+([a-z0-9_-]+)\s+li(?:\s+(.*))?$/i);
+        if (defMatch) {
+          const fnName = defMatch[1].toLowerCase();
+          const fnBody = (defMatch[2] || '').trim();
+          if (!fnBody) {
+            hasMajor = true;
+            grammarReasons.push('Пустое тело функции «nasin»');
+            continue;
+          }
+          localSteps.push({
+            kind: 'define_fn',
+            fnName,
+            fnBody,
+            elements: [],
+            primaryElement: 'arcane',
+            form: 'projectile',
+            modifiers: {},
+            rawCount: 1,
+            tags: [
+              { word: `nasin ${fnName}`, ru: `функция → ${fnBody}`, role: 'grammar', color: '#a78bfa', svg: getGlyphSvg('nasin') },
+            ],
+            piIntensify: false,
+            selfHarm: false,
+            selfHarmReason: '',
+          });
+          continue;
+        }
+
+        const expanded = expandStatementMacros(rawStmt, depth, macroState);
+        const strippedExp = stripOuterParens(expanded);
+        if (/^(?:la\b)|(?:\bla\s*$)|(?:\bla\s+la\b)/i.test(strippedExp)) {
+          hasMajor = true;
+          if (!grammarReasons.includes('Сломанный контекст «la»')) grammarReasons.push('Сломанный контекст «la»');
+        }
+        const expandedSplit = splitStatements(expanded);
+        if (expandedSplit.parts.length > 1) {
+          const sub = parseBlock(expanded, depth);
+          for (let k = 0; k < sub.length; k++) localSteps.push(sub[k]);
+          continue;
+        }
+
+        const laStrings = splitTopLevelLa(expanded);
+        if (laStrings.length >= 2) {
+          if (laStrings[0].toLowerCase().trim() === 'ante') {
+            const elseStr = laStrings.slice(1).join(' la ');
+            const elseSteps = parseBlock(elseStr, depth);
+            const prev = localSteps[localSteps.length - 1];
+            if (prev && prev.kind === 'if') {
+              prev.elseSteps = elseSteps;
+              prev.tags.push({ word: 'ante la', ru: 'иначе', role: 'grammar', color: '#f472b6', svg: getGlyphSvg('ante') });
+              elseSteps.forEach((st) => st.tags.forEach((t) => prev.tags.push(t)));
+            } else {
+              for (let k = 0; k < elseSteps.length; k++) localSteps.push(elseSteps[k]);
+            }
+            continue;
+          }
+
+          const headGrouped = resolveAndTrack(laStrings[0]);
+          const restStr = laStrings.slice(1).join(' la ');
+          const hookHdr = matchHookHeader(headGrouped);
+          if (hookHdr) {
+            const actionSteps = parseBlock(restStr, depth);
+            const hTags = [
+              { word: `${laStrings[0]} la`, ru: `хук (${hookHdr.note})`, role: 'grammar', color: '#fbbf24', svg: getGlyphSvg('alasa') },
+            ];
+            actionSteps.forEach((st) => st.tags.forEach((t) => hTags.push(t)));
+            localSteps.push({
+              kind: 'hook',
+              selector: hookHdr.selector,
+              event: hookHdr.event,
+              actionSteps,
+              elements: [],
+              primaryElement: 'arcane',
+              form: 'projectile',
+              modifiers: {},
+              rawCount: 1,
+              tags: hTags,
+              piIntensify: false,
+              selfHarm: false,
+              selfHarmReason: '',
+            });
+            continue;
+          }
+
+          const loopHdr = matchLoopHeader(headGrouped);
+          if (loopHdr) {
+            const bodySteps = parseBlock(restStr, depth);
+            const lTags = [
+              { word: `${laStrings[0]} la`, ru: `цикл ×${loopHdr.count}`, role: 'grammar', color: '#38bdf8', svg: getGlyphSvg('tenpo') },
+            ];
+            bodySteps.forEach((st) => st.tags.forEach((t) => lTags.push(t)));
+            localSteps.push({
+              kind: 'loop',
+              count: loopHdr.count,
+              bodySteps,
+              elements: bodySteps[0] ? bodySteps[0].elements : [],
+              primaryElement: bodySteps[0] ? bodySteps[0].primaryElement : 'arcane',
+              form: bodySteps[0] ? bodySteps[0].form : 'projectile',
+              modifiers: bodySteps[0] ? { ...bodySteps[0].modifiers } : {},
+              rawCount: bodySteps[0] ? bodySteps[0].rawCount : 1,
+              tags: lTags,
+              piIntensify: false,
+              selfHarm: bodySteps.some((st) => st.selfHarm),
+              selfHarmReason: (bodySteps.find((st) => st.selfHarm) || {}).selfHarmReason || '',
+            });
+            continue;
+          }
+
+          const condHdr = matchRuntimeCondition(headGrouped);
+          if (condHdr) {
+            const thenSteps = parseBlock(restStr, depth);
+            const cTags = [
+              { word: `${laStrings[0]} la`, ru: condHdr.note, role: 'grammar', color: '#4ade80', svg: getGlyphSvg('ken') },
+            ];
+            thenSteps.forEach((st) => st.tags.forEach((t) => cTags.push(t)));
+            localSteps.push({
+              kind: 'if',
+              condition: condHdr,
+              thenSteps,
+              elseSteps: [],
+              elements: thenSteps[0] ? thenSteps[0].elements : [],
+              primaryElement: thenSteps[0] ? thenSteps[0].primaryElement : 'arcane',
+              form: thenSteps[0] ? thenSteps[0].form : 'projectile',
+              modifiers: thenSteps[0] ? { ...thenSteps[0].modifiers } : {},
+              rawCount: thenSteps[0] ? thenSteps[0].rawCount : 1,
+              tags: cTags,
+              piIntensify: false,
+              selfHarm: thenSteps.some((st) => st.selfHarm),
+              selfHarmReason: (thenSteps.find((st) => st.selfHarm) || {}).selfHarmReason || '',
+            });
+            continue;
+          }
+
+          const ctxHdr = matchContextCondition(headGrouped);
+          if (ctxHdr) {
+            const ctxSteps = parseBlock(restStr, depth);
+            ctxSteps.forEach((st) => {
+              if (!st.modifiers) st.modifiers = {};
+              ctxHdr.mods.forEach((m) => { st.modifiers[m] = true; });
+              if (ctxHdr.brewScale) st.brewScale = ctxHdr.brewScale;
+            });
+            if (ctxSteps.length > 0) {
+              ctxSteps[0].tags.unshift({
+                word: `${laStrings[0]} la`,
+                ru: ctxHdr.note,
+                role: 'grammar',
+                color: '#38bdf8',
+                svg: getGlyphSvg('tenpo'),
+              });
+            }
+            for (let k = 0; k < ctxSteps.length; k++) localSteps.push(ctxSteps[k]);
+            continue;
+          }
+
+          // Sequential `la` clauses (e.g. `lupa pimeja la kiwen sewi`)
+          for (let l = 0; l < laStrings.length; l++) {
+            const grp = l === 0 ? headGrouped : resolveAndTrack(laStrings[l]);
+            if (grp.length === 0) continue;
+            const subClauses = expandMultiPredicateClause(grp);
+            for (let sc = 0; sc < subClauses.length; sc++) {
+              localSteps.push(parseSingleClause(subClauses[sc]));
+            }
+          }
+        } else {
+          const grp = resolveAndTrack(laStrings[0] || expanded);
+          if (grp.length === 0) continue;
+          const subClauses = expandMultiPredicateClause(grp);
+          for (let sc = 0; sc < subClauses.length; sc++) {
+            localSteps.push(parseSingleClause(subClauses[sc]));
+          }
+        }
+      }
+      return localSteps;
+    };
+
+    const parsedSteps = parseBlock(rawTrimmed, 0);
+    if (macroState.recursionError) {
+      hasMajor = true;
+      extraErrors.unshift('Переполнение стека (рекурсия)!');
     }
 
-    if (resolved.length === 0) {
+    const allReasons = Array.from(new Set(extraErrors.concat(grammarReasons)));
+    if (parsedSteps.length === 0) {
       return {
         valid: false,
         steps: [],
         tags: [],
-        unknownWords,
+        unknownWords: allUnknown,
         backfire: {
-          severity: 'gibberish',
-          reasons: [`Неизвестные слова: ${unknownWords.length ? unknownWords.join(', ') : cleaned}`],
+          severity: macroState.recursionError ? 'major' : 'gibberish',
+          reasons: allReasons.length ? allReasons : [`Неизвестные слова: ${allUnknown.length ? allUnknown.join(', ') : rawTrimmed}`],
         },
       };
     }
 
-    const backfire = validateTokiGrammar(resolved, unknownWords);
-    const grouped = groupNegations(resolved);
+    const backfire = {
+      severity: hasMajor ? 'major' : hasMinor ? 'minor' : 'none',
+      reasons: allReasons,
+    };
 
-    // Split on `la` (`[Context] la [Main]`)
-    const laParts = splitByToken(grouped, 'la');
-    let contextMod = null;
-    let activeClauses = laParts.length > 0 ? laParts : [grouped];
-
-    if (laParts.length >= 2) {
-      const maybeCtx = matchContextCondition(laParts[0]);
-      if (maybeCtx) {
-        contextMod = maybeCtx;
-        activeClauses = laParts.slice(1);
-      }
-    }
-
-    // Expand `li ... li ...`, `o ... o ...`, and `e ... e ...` inside each clause
-    const expandedTokenClauses = [];
-    for (let c = 0; c < activeClauses.length; c++) {
-      const subClauses = expandMultiPredicateClause(activeClauses[c]);
-      for (let s = 0; s < subClauses.length; s++) {
-        expandedTokenClauses.push(subClauses[s]);
-      }
-    }
-
-    const parsedSteps = expandedTokenClauses.map((toks) => parseSingleClause(toks));
     const combinedTags = [];
-
-    if (contextMod) {
-      combinedTags.push({
-        word: laParts[0].map((t) => t.entry.word).join(' ') + ' la',
-        ru: contextMod.note,
-        role: 'grammar',
-        color: '#38bdf8',
-        svg: getGlyphSvg('tenpo'),
-      });
-      parsedSteps.forEach((st) => {
-        contextMod.mods.forEach((m) => { st.modifiers[m] = true; });
-        if (contextMod.brewScale) st.brewScale = contextMod.brewScale;
-      });
-    }
-
     for (let i = 0; i < parsedSteps.length; i++) {
       if (i > 0) {
         combinedTags.push({ word: '➜', ru: `шаг ${i + 1}`, role: 'step', color: '#fde047', svg: '' });
@@ -1324,16 +2017,16 @@
     const first = parsedSteps[0];
     return {
       valid: true,
-      norm: cleaned,
+      norm: rawTrimmed.toLowerCase().replace(/\s+/g, ' '),
       steps: parsedSteps,
-      elements: first.elements,
-      primaryElement: first.primaryElement,
-      form: first.form,
-      modifiers: first.modifiers,
-      rawCount: first.rawCount,
+      elements: first.elements || [],
+      primaryElement: first.primaryElement || 'arcane',
+      form: first.form || 'projectile',
+      modifiers: first.modifiers || {},
+      rawCount: first.rawCount || 1,
       tags: combinedTags,
-      unknownWords,
-      piIntensify: first.piIntensify,
+      unknownWords: allUnknown,
+      piIntensify: Boolean(first.piIntensify),
       backfire,
       selfHarm: parsedSteps.some((st) => st.selfHarm),
       selfHarmReason: (parsedSteps.find((st) => st.selfHarm) || {}).selfHarmReason || '',
@@ -1341,6 +2034,145 @@
   }
 
   function compileStep(parsedStep) {
+    if (parsedStep.kind === 'define_fn') {
+      return {
+        kind: 'define_fn',
+        fnName: parsedStep.fnName,
+        fnBody: parsedStep.fnBody,
+        form: 'projectile',
+        elements: [],
+        primaryElement: 'arcane',
+        color: '#a78bfa',
+        modifiers: {},
+        damage: 0,
+        radius: 0,
+        speed: 0,
+        count: 1,
+        pierce: 0,
+        ricochet: 0,
+        chainJumps: 0,
+        charges: 1,
+        manaCost: 0,
+        brewTime: 0.35,
+        cooldown: 0.1,
+        selfHarm: false,
+        selfHarmReason: '',
+      };
+    }
+
+    if (parsedStep.kind === 'mutate') {
+      return {
+        kind: 'mutate',
+        selector: parsedStep.selector,
+        ops: parsedStep.ops || [],
+        elements: parsedStep.elements || [],
+        primaryElement: parsedStep.primaryElement || 'arcane',
+        color: parsedStep.colorOverride || '#22d3ee',
+        modifiers: parsedStep.modifiers || {},
+        transmuteForm: parsedStep.transmuteForm || null,
+        transmuteWord: parsedStep.transmuteWord || null,
+        form: parsedStep.transmuteForm || 'blast',
+        damage: 0,
+        radius: 0,
+        speed: 0,
+        count: 1,
+        pierce: 0,
+        ricochet: 0,
+        chainJumps: 0,
+        charges: 3,
+        manaCost: 4,
+        brewTime: 0.35,
+        cooldown: 0.25,
+        selfHarm: false,
+        selfHarmReason: '',
+      };
+    }
+
+    if (parsedStep.kind === 'hook') {
+      const compiledActions = (parsedStep.actionSteps || []).map((st) => compileStep(st));
+      return {
+        kind: 'hook',
+        selector: parsedStep.selector,
+        event: parsedStep.event,
+        actionSteps: compiledActions,
+        form: 'projectile',
+        elements: [],
+        primaryElement: 'arcane',
+        color: '#fbbf24',
+        modifiers: {},
+        damage: compiledActions[0] ? compiledActions[0].damage : 0,
+        radius: 0,
+        speed: 0,
+        count: 1,
+        pierce: 0,
+        ricochet: 0,
+        chainJumps: 0,
+        charges: 3,
+        manaCost: 6,
+        brewTime: 0.4,
+        cooldown: 0.3,
+        selfHarm: false,
+        selfHarmReason: '',
+      };
+    }
+
+    if (parsedStep.kind === 'loop') {
+      const bodySteps = (parsedStep.bodySteps || []).map((st) => compileStep(st));
+      const head = bodySteps[0] || { damage: 20, manaCost: 10, brewTime: 0.6, charges: 2, cooldown: 0.4, color: '#38bdf8', elements: [], primaryElement: 'arcane', form: 'projectile', modifiers: {} };
+      return {
+        kind: 'loop',
+        count: parsedStep.count || 2,
+        bodySteps,
+        form: head.form,
+        elements: head.elements,
+        primaryElement: head.primaryElement,
+        color: head.color,
+        modifiers: head.modifiers,
+        damage: head.damage,
+        radius: head.radius || 0,
+        speed: head.speed || 0,
+        pierce: 0,
+        ricochet: 0,
+        chainJumps: 0,
+        charges: Math.max(1, head.charges),
+        manaCost: Math.round(head.manaCost * (1 + ((parsedStep.count || 2) - 1) * 0.35)),
+        brewTime: +(head.brewTime * (1 + ((parsedStep.count || 2) - 1) * 0.18)).toFixed(2),
+        cooldown: head.cooldown,
+        selfHarm: bodySteps.some((st) => st.selfHarm),
+        selfHarmReason: (bodySteps.find((st) => st.selfHarm) || {}).selfHarmReason || '',
+      };
+    }
+
+    if (parsedStep.kind === 'if') {
+      const thenSteps = (parsedStep.thenSteps || []).map((st) => compileStep(st));
+      const elseSteps = (parsedStep.elseSteps || []).map((st) => compileStep(st));
+      const head = thenSteps[0] || elseSteps[0] || { damage: 20, manaCost: 10, brewTime: 0.5, charges: 2, cooldown: 0.35, color: '#4ade80', elements: [], primaryElement: 'arcane', form: 'projectile', modifiers: {} };
+      return {
+        kind: 'if',
+        condition: parsedStep.condition,
+        thenSteps,
+        elseSteps,
+        form: head.form,
+        elements: head.elements,
+        primaryElement: head.primaryElement,
+        color: head.color,
+        modifiers: head.modifiers,
+        damage: head.damage,
+        radius: head.radius || 0,
+        speed: head.speed || 0,
+        count: 1,
+        pierce: 0,
+        ricochet: 0,
+        chainJumps: 0,
+        charges: Math.max(1, head.charges),
+        manaCost: head.manaCost,
+        brewTime: head.brewTime,
+        cooldown: head.cooldown,
+        selfHarm: thenSteps.some((st) => st.selfHarm),
+        selfHarmReason: (thenSteps.find((st) => st.selfHarm) || {}).selfHarmReason || '',
+      };
+    }
+
     const mods = parsedStep.modifiers;
     const primary = parsedStep.primaryElement;
     const elDef = ELEMENTS[primary];
@@ -1421,7 +2253,10 @@
     }
 
     return {
+      kind: 'spell',
       form: parsedStep.form,
+      headWord: parsedStep.headWord || null,
+      tag: parsedStep.tag || null,
       elements: realElements,
       primaryElement: primary,
       color,
@@ -1459,6 +2294,7 @@
 
     const compiledSteps = parsed.steps.map((st) => compileStep(st));
     const headStep = compiledSteps[0];
+    const isDefineOnly = compiledSteps.length === 1 && headStep.kind === 'define_fn';
 
     let totalBrew = headStep.brewTime;
     let totalMana = headStep.manaCost;
@@ -1471,7 +2307,7 @@
 
     const brewTime = Math.max(0.35, Math.min(3.2, +totalBrew.toFixed(2)));
     const charges = Math.max(1, minCharges);
-    const manaCost = Math.max(4, Math.min(48, Math.round(totalMana)));
+    const manaCost = isDefineOnly ? 0 : Math.max(4, Math.min(48, Math.round(totalMana)));
     const displayName = cleanRaw.length > 34 ? cleanRaw.slice(0, 32) + '…' : cleanRaw;
     const harmStep = compiledSteps.find((st) => st.selfHarm);
 
@@ -1481,6 +2317,7 @@
       normalizedKey: parsed.norm,
       displayName,
       ...headStep,
+      isDefineOnly,
       steps: compiledSteps,
       stepCount: compiledSteps.length,
       tags: parsed.tags,
@@ -1569,6 +2406,12 @@
     { toki: 'sike seli en lete en wawa', ru: 'тройная стихия (Огонь + Лёд + Молния)' },
     { toki: 'len jasima pi moli ala', ru: 'зеркальный щит бессмертия' },
     { toki: 'tenpo lili la kiwen sewi', ru: 'быстрый метеор (контекст la)' },
+    { toki: 'akesi seli nimi a; suli e nimi a; wawa e nimi a', ru: 'призвать дракона «a», увеличить и зарядить молнией' },
+    { toki: 'sike seli; tawa ala e ni; tu e ni; tawa e ni', ru: 'шар ➜ заморозить ➜ раздвоить ➜ запустить в курсор' },
+    { toki: 'sike seli; ni li pakala la lupa pimeja', ru: 'хук: при попадании шара открыть чёрную дыру' },
+    { toki: 'tenpo tu wan la kiwen sewi', ru: 'цикл ×3: серия из 3 метеоритов' },
+    { toki: 'poki lon la pakala e poki ale; ante la poki seli mute', ru: 'условие: взорвать мины если есть, иначе поставить новые' },
+    { toki: 'nasin combo li lupa pimeja la kiwen sewi', ru: 'сохранить макрос «combo» (вызывать словом combo)' },
   ];
 
   Runecaster.Spells = {
@@ -1578,6 +2421,9 @@
     TOKI_WORDS,
     REACTIONS,
     EXAMPLE_SPELLS,
+    USER_FUNCTIONS,
+    defineFunction,
+    clearUserFunctions,
     getGlyphSvg,
     suggestWords,
     parseTokiPona,

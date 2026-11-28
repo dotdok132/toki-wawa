@@ -172,7 +172,51 @@
           ctx.drawImage(decal, -s / 2, -s / 2, s, s);
         }
         ctx.restore();
+        this._drawEntityOverlay(ctx, z.x, z.y, Math.min(36, z.radius * 0.35), z, engine.time);
       }
+    }
+
+    _drawEntityOverlay(ctx, x, y, r, entity, time) {
+      if (!entity) return;
+      const hasHooks = entity.hooks && entity.hooks.length > 0;
+      const isFrozen = entity.frozenTimer > 0;
+      const hasTag = Boolean(entity.tag);
+      if (!hasHooks && !isFrozen && !hasTag) return;
+
+      ctx.save();
+      if (isFrozen) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (hasHooks) {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(x, y, r + 9, time * 2, time * 2 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (hasTag) {
+        const label = `[${entity.tag}]`;
+        ctx.font = '800 10px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(label).width + 8;
+        const bx = x - tw / 2;
+        const by = y - r - 20;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(bx, by, tw, 14);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, tw, 14);
+        ctx.fillStyle = '#67e8f9';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x, by + 7);
+      }
+      ctx.restore();
     }
 
     _drawWalls(ctx, engine, tex) {
@@ -205,6 +249,7 @@
           ctx.drawImage(pillar, w.x2 - 16, w.y2 - 16, 32, 32);
         }
         ctx.restore();
+        this._drawEntityOverlay(ctx, (w.x1 + w.x2) * 0.5, (w.y1 + w.y2) * 0.5, 18, w, engine.time);
       }
     }
 
@@ -225,6 +270,7 @@
           ctx.drawImage(img, m.x - pulse / 2, m.y - pulse / 2, pulse, pulse);
         }
         ctx.restore();
+        this._drawEntityOverlay(ctx, m.x, m.y, 18, m, engine.time);
       }
     }
 
@@ -250,6 +296,7 @@
         ctx.fillStyle = t.color;
         ctx.fillRect(t.x - 14, t.y + t.radius + 6, 28 * Math.max(0, t.life / t.maxLife), 3);
         ctx.restore();
+        this._drawEntityOverlay(ctx, t.x, t.y, t.radius + 4, t, engine.time);
       }
     }
 
@@ -266,6 +313,7 @@
         ctx.fillStyle = m.color;
         ctx.fillRect(m.x - 12, m.y + m.radius + 5, 24 * Math.max(0, m.life / m.maxLife), 3);
         ctx.restore();
+        this._drawEntityOverlay(ctx, m.x, m.y + bob, m.radius + 4, m, engine.time);
       }
     }
 
@@ -317,6 +365,7 @@
           ctx.drawImage(meteorImg, -26, -26, 52, 52);
         }
         ctx.restore();
+        this._drawEntityOverlay(ctx, m.x, m.y, 24, m, engine.time);
       }
     }
 
@@ -583,6 +632,7 @@
           ctx.fill();
           ctx.restore();
         }
+        if (!pr.fromEnemy) this._drawEntityOverlay(ctx, pr.x, pr.y, pr.radius + 2, pr, engine.time);
       }
     }
 

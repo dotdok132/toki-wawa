@@ -41,6 +41,7 @@
       this.floatingTexts = [];
       this.pendingMeteors = [];
       this.pendingEchoes = [];
+      this.lastCreated = [];
 
       this.nextOverwriteSlot = 0;
       this.wave = 1;
@@ -170,6 +171,7 @@
       this.floatingTexts = [];
       this.pendingMeteors = [];
       this.pendingEchoes = [];
+      this.lastCreated = [];
 
       this.nextOverwriteSlot = 1;
       this.wave = 1;
@@ -317,6 +319,15 @@
         this.setTyping(false);
         if (this.onRequestBlurInput) this.onRequestBlurInput();
         return null;
+      }
+
+      if (spell.isDefineOnly && (!spell.backfire || spell.backfire.severity !== 'major')) {
+        Runecaster.Spells.defineFunction(spell.fnName, spell.fnBody);
+        Runecaster.Audio.playBrewReady();
+        this._addFloatingText(p.x, p.y - 42, `ФУНКЦИЯ «${spell.fnName}» СОХРАНЕНА!`, '#a78bfa', 1.05);
+        this.setTyping(false);
+        if (this.onRequestBlurInput) this.onRequestBlurInput();
+        return { isMeta: true };
       }
 
       let slotIdx = preferredSlot;
@@ -494,29 +505,38 @@
         }
 
         const steps = spell.steps && spell.steps.length ? spell.steps : [spell];
-        if (spell.modifiers.invuln && !steps[0].selfHarm) {
+        if (spell.modifiers && spell.modifiers.invuln && !steps[0].selfHarm) {
           p.invulnTimer = Math.max(p.invulnTimer, 1.8);
           this._addFloatingText(p.x, p.y - 44, 'НЕУЯЗВИМОСТЬ!', '#fef08a', 1.0);
         }
 
-        this._executeSpell(steps[0], p.x, p.y, this.pointer.x, this.pointer.y, castMult, false);
+        this._executeStep(steps[0], p.x, p.y, this.pointer.x, this.pointer.y, castMult, false, 0);
 
+        let accDelay = 0;
         for (let s = 1; s < steps.length; s++) {
+          const st = steps[s];
+          if (st.kind === 'hook' || st.kind === 'define_fn') {
+            this._executeStep(st, p.x, p.y, this.pointer.x, this.pointer.y, castMult, false, 0);
+            continue;
+          }
+          accDelay += st.kind === 'mutate' ? 0.18 : 0.3;
           this.pendingEchoes.push({
-            delay: s * 0.34,
-            spell: steps[s],
+            delay: accDelay,
+            spell: st,
             ox: p.x,
             oy: p.y,
             tx: this.pointer.x,
             ty: this.pointer.y,
             mult: castMult,
-            playSound: true,
+            playSound: st.kind !== 'mutate',
+            isEcho: false,
+            hookDepth: 0,
           });
         }
 
-        if (spell.modifiers.echo && !steps[0].selfHarm) {
+        if (spell.modifiers && spell.modifiers.echo && !steps[0].selfHarm && steps[0].kind === 'spell') {
           this.pendingEchoes.push({
-            delay: 0.25 + (steps.length - 1) * 0.34,
+            delay: accDelay + 0.25,
             spell: steps[0],
             ox: p.x,
             oy: p.y,
@@ -524,6 +544,8 @@
             ty: this.pointer.y,
             mult: 0.65 * castMult,
             playSound: false,
+            isEcho: true,
+            hookDepth: 0,
           });
         }
 
@@ -534,6 +556,477 @@
         p.slots[slotIdx] = this._createEmptySlot(slotIdx);
         const nextReady = p.slots.find((s) => s.status === 'ready');
         if (nextReady) p.activeSlot = nextReady.index;
+      }
+    }
+
+    _executeStep(step, ox, oy, tx, ty, mult, isEcho, hookDepth = 0) {
+      if (!step) return;
+      if (step.kind === 'define_fn') {
+        Runecaster.Spells.defineFunction(step.fnName, step.fnBody);
+        return;
+      }
+      if (step.kind === 'mutate') {
+        this._executeMutateStep(step, ox, oy, tx, ty);
+        return;
+      }
+      if (step.kind === 'hook') {
+        this._executeHookStep(step);
+        return;
+      }
+      if (step.kind === 'loop') {
+        const cnt = Math.min(8, Math.max(1, step.count || 2));
+        const body = step.bodySteps || [];
+        for (let iter = 0; iter < cnt; iter++) {
+          if (iter === 0) {
+            for (let b = 0; b < body.length; b++) {
+              this._executeStep(body[b], ox, oy, tx, ty, mult, isEcho, hookDepth);
+            }
+          } else {
+            for (let b = 0; b < body.length; b++) {
+              const st = body[b];
+              if (st.kind === 'hook' || st.kind === 'define_fn') {
+                this._executeStep(st, ox, oy, tx, ty, mult, isEcho, hookDepth);
+              } else {
+                this.pendingEchoes.push({
+                  delay: iter * 0.22 + b * 0.08,
+                  spell: st,
+                  ox,
+                  oy,
+                  tx,
+                  ty,
+                  mult,
+                  playSound: b === 0,
+                  isEcho,
+                  hookDepth,
+                });
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (step.kind === 'if') {
+        const ok = this._evaluateCondition(step.condition);
+        const branch = ok ? (step.thenSteps || []) : (step.elseSteps || []);
+        for (let b = 0; b < branch.length; b++) {
+          const st = branch[b];
+          if (b === 0 || st.kind === 'hook' || st.kind === 'define_fn') {
+            this._executeStep(st, ox, oy, tx, ty, mult, isEcho, hookDepth);
+          } else {
+            this.pendingEchoes.push({
+              delay: b * 0.18,
+              spell: st,
+              ox,
+              oy,
+              tx,
+              ty,
+              mult,
+              playSound: false,
+              isEcho,
+              hookDepth,
+            });
+          }
+        }
+        return;
+      }
+
+      const p0 = this.projectiles.length;
+      const z0 = this.zones.length;
+      const t0 = this.turrets.length;
+      const w0 = this.walls.length;
+      const m0 = this.mines.length;
+      const mn0 = this.minions.length;
+      const mt0 = this.pendingMeteors.length;
+
+      this._executeSpell(step, ox, oy, tx, ty, mult, isEcho);
+
+      const created = [];
+      for (let i = p0; i < this.projectiles.length; i++) created.push(this.projectiles[i]);
+      for (let i = z0; i < this.zones.length; i++) created.push(this.zones[i]);
+      for (let i = t0; i < this.turrets.length; i++) created.push(this.turrets[i]);
+      for (let i = w0; i < this.walls.length; i++) created.push(this.walls[i]);
+      for (let i = m0; i < this.mines.length; i++) created.push(this.mines[i]);
+      for (let i = mn0; i < this.minions.length; i++) created.push(this.minions[i]);
+      for (let i = mt0; i < this.pendingMeteors.length; i++) created.push(this.pendingMeteors[i]);
+
+      if (created.length > 0) {
+        for (let i = 0; i < created.length; i++) {
+          const ent = created[i];
+          if (step.tag) ent.tag = step.tag;
+          if (step.headWord) ent.tokiWord = step.headWord;
+          ent.hookDepth = hookDepth;
+          if (!ent.hooks) ent.hooks = [];
+        }
+        this.lastCreated = created;
+      }
+    }
+
+    _collectPlayerEntities() {
+      const items = [];
+      for (let i = 0; i < this.projectiles.length; i++) {
+        const pr = this.projectiles[i];
+        if (!pr.fromEnemy) items.push({ type: 'projectile', obj: pr, x: pr.x, y: pr.y });
+      }
+      for (let i = 0; i < this.zones.length; i++) items.push({ type: 'zone', obj: this.zones[i], x: this.zones[i].x, y: this.zones[i].y });
+      for (let i = 0; i < this.turrets.length; i++) items.push({ type: 'turret', obj: this.turrets[i], x: this.turrets[i].x, y: this.turrets[i].y });
+      for (let i = 0; i < this.walls.length; i++) {
+        const w = this.walls[i];
+        items.push({ type: 'wall', obj: w, x: (w.x1 + w.x2) * 0.5, y: (w.y1 + w.y2) * 0.5 });
+      }
+      for (let i = 0; i < this.mines.length; i++) items.push({ type: 'mine', obj: this.mines[i], x: this.mines[i].x, y: this.mines[i].y });
+      for (let i = 0; i < this.minions.length; i++) items.push({ type: 'minion', obj: this.minions[i], x: this.minions[i].x, y: this.minions[i].y });
+      for (let i = 0; i < this.pendingMeteors.length; i++) items.push({ type: 'meteor', obj: this.pendingMeteors[i], x: this.pendingMeteors[i].x, y: this.pendingMeteors[i].y });
+      return items;
+    }
+
+    _selectObjects(selector, cx, cy) {
+      if (!selector) return [];
+      const all = this._collectPlayerEntities();
+      if (selector.mode === 'last') {
+        const lastSet = new Set(this.lastCreated || []);
+        return all.filter((it) => lastSet.has(it.obj));
+      }
+      if (selector.mode === 'tag') {
+        return all.filter((it) => it.obj.tag === selector.tag && (!selector.kind || it.type === selector.kind));
+      }
+      if (selector.mode === 'kind_all') {
+        return all.filter((it) => it.type === selector.kind || (selector.tokiWord && it.obj.tokiWord === selector.tokiWord));
+      }
+      if (selector.mode === 'kind_nearest') {
+        const matching = all.filter((it) => it.type === selector.kind || (selector.tokiWord && it.obj.tokiWord === selector.tokiWord));
+        if (matching.length <= 1) return matching;
+        matching.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy));
+        return [matching[0]];
+      }
+      return [];
+    }
+
+    _removeEntity(item) {
+      const removeFrom = (arr) => {
+        const idx = arr.indexOf(item.obj);
+        if (idx >= 0) arr.splice(idx, 1);
+      };
+      if (item.type === 'projectile') removeFrom(this.projectiles);
+      else if (item.type === 'zone') removeFrom(this.zones);
+      else if (item.type === 'turret') removeFrom(this.turrets);
+      else if (item.type === 'wall') removeFrom(this.walls);
+      else if (item.type === 'mine') removeFrom(this.mines);
+      else if (item.type === 'minion') removeFrom(this.minions);
+      else if (item.type === 'meteor') removeFrom(this.pendingMeteors);
+    }
+
+    _executeMutateStep(step, ox, oy, tx, ty) {
+      const p = this.player;
+      const cx = this._clampX(tx);
+      const cy = this._clampY(ty);
+      const matched = this._selectObjects(step.selector, cx, cy);
+      if (matched.length === 0) {
+        if (p) this._addFloatingText(p.x, p.y - 36, `Нет объектов: ${step.selector ? step.selector.label : 'ni'}`, '#94a3b8', 0.9);
+        return;
+      }
+
+      const ops = step.ops || [];
+      const newClones = [];
+      const replacedLast = [];
+
+      for (let i = 0; i < matched.length; i++) {
+        const item = matched[i];
+        const obj = item.obj;
+
+        if (ops.includes('dismiss')) {
+          this._removeEntity(item);
+          if (p) p.mana = Math.min(p.maxMana, p.mana + 4);
+          this._spawnBurst(item.x, item.y, '#94a3b8', 8, 90);
+          continue;
+        }
+
+        if (ops.includes('detonate')) {
+          this._removeEntity(item);
+          const blastRad = Math.max(95, obj.blastRadius || (obj.radius ? obj.radius * 1.4 : 110));
+          const blastDmg = Math.max(40, Math.round((obj.damage || 45) * 1.35));
+          const col = obj.color || '#f43f5e';
+          if (this.craters.length >= 18) this.craters.shift();
+          this.craters.push({ x: item.x, y: item.y, radius: blastRad * 0.6, life: 5.5, maxLife: 5.5 });
+          this.waves.push({ x: item.x, y: item.y, radius: 10, maxRadius: blastRad, color: col, life: 0.34, maxLife: 0.34 });
+          this._spawnBurst(item.x, item.y, col, 20, 220);
+          this._areaSpellHit(item.x, item.y, blastRad, blastDmg, obj.spellRef || null);
+          this._fireEntityHooks(obj, 'expire', item.x, item.y, item.x, item.y);
+          Runecaster.Audio.playReaction('overload');
+          continue;
+        }
+
+        if (ops.includes('transmute') && step.transmuteForm) {
+          const oldTag = obj.tag;
+          const oldDepth = obj.hookDepth || 0;
+          const prevLast = this.lastCreated;
+          this._removeEntity(item);
+          const fakeStep = Runecaster.Spells.compileSpell(
+            `${step.transmuteWord || 'sike'} ${step.elements && step.elements.length ? step.elements[0] : ''}`.trim()
+          );
+          if (fakeStep && fakeStep.valid) {
+            fakeStep.form = step.transmuteForm;
+            fakeStep.tag = oldTag;
+            fakeStep.headWord = step.transmuteWord || null;
+            this._executeStep(fakeStep, item.x, item.y, cx, cy, 1.0, false, oldDepth);
+            if (this.lastCreated && this.lastCreated !== prevLast) {
+              for (let k = 0; k < this.lastCreated.length; k++) {
+                const spawned = this.lastCreated[k];
+                if (item.type !== 'meteor' && spawned.x !== undefined && spawned.y !== undefined && step.transmuteForm !== 'projectile') {
+                  spawned.x = item.x;
+                  spawned.y = item.y;
+                }
+                replacedLast.push(spawned);
+              }
+            }
+          }
+          this._spawnBurst(item.x, item.y, '#c084fc', 14, 150);
+          continue;
+        }
+
+        if (ops.includes('enlarge')) {
+          if (obj.radius) obj.radius = Math.min(340, Math.round(obj.radius * 1.55));
+          if (obj.blastRadius) obj.blastRadius = Math.min(340, Math.round(obj.blastRadius * 1.5));
+          if (obj.damage) obj.damage = Math.round(obj.damage * 1.45);
+        }
+        if (ops.includes('colossal')) {
+          if (obj.radius) obj.radius = Math.min(380, Math.round(obj.radius * 1.9));
+          if (obj.blastRadius) obj.blastRadius = Math.min(380, Math.round(obj.blastRadius * 1.8));
+          if (obj.damage) obj.damage = Math.round(obj.damage * 1.8);
+        }
+        if (ops.includes('shrink')) {
+          if (obj.radius) obj.radius = Math.max(5, Math.round(obj.radius * 0.68));
+          if (item.type === 'projectile') { obj.vx *= 1.3; obj.vy *= 1.3; }
+          if (item.type === 'minion') obj.speed *= 1.3;
+        }
+        if (ops.includes('imbue') && step.elements && step.elements.length) {
+          const newEl = step.elements[0];
+          const elDef = Runecaster.Spells.ELEMENTS[newEl];
+          obj.element = newEl;
+          obj.elementsPresent = Array.from(new Set([...(obj.elementsPresent || []), ...step.elements]));
+          if (elDef) obj.color = elDef.color;
+          if (obj.spellRef) {
+            obj.spellRef = {
+              ...obj.spellRef,
+              primaryElement: newEl,
+              elements: Array.from(new Set([...(obj.spellRef.elements || []), ...step.elements])),
+              modifiers: { ...(obj.spellRef.modifiers || {}), ...(step.modifiers || {}) },
+              color: elDef ? elDef.color : obj.color,
+            };
+          }
+          if (newEl === 'void' && item.type === 'zone') obj.pullStrength = Math.max(obj.pullStrength || 0, 235);
+        }
+        if (ops.includes('buff')) {
+          if (obj.life !== undefined) obj.life += 4.0;
+          if (obj.maxLife !== undefined) obj.maxLife = Math.max(obj.maxLife, obj.life);
+          if (obj.damage) obj.damage = Math.round(obj.damage * 1.35);
+          if (obj.fireCd) obj.fireCd = Math.max(0.18, obj.fireCd * 0.72);
+          if (obj.attackCd) obj.attackCd = Math.max(0.2, obj.attackCd * 0.75);
+        }
+        if (ops.includes('freeze')) {
+          obj.frozenTimer = Math.max(obj.frozenTimer || 0, 4.5);
+          if (obj.life !== undefined) obj.life += 4.5;
+          if (obj.maxLife !== undefined) obj.maxLife = Math.max(obj.maxLife, obj.life);
+        }
+        if (ops.includes('redirect')) {
+          obj.frozenTimer = 0;
+          if (item.type === 'projectile') {
+            const spd = Math.max(540, Math.hypot(obj.vx, obj.vy) || 560);
+            const a = Math.atan2(cy - obj.y, cx - obj.x);
+            obj.vx = Math.cos(a) * spd;
+            obj.vy = Math.sin(a) * spd;
+            obj.orbit = false;
+            obj.life = Math.max(obj.life || 0, 2.2);
+          } else if (item.type === 'wall') {
+            const dx = cx - item.x;
+            const dy = cy - item.y;
+            obj.x1 = this._clampX(obj.x1 + dx);
+            obj.y1 = this._clampY(obj.y1 + dy);
+            obj.x2 = this._clampX(obj.x2 + dx);
+            obj.y2 = this._clampY(obj.y2 + dy);
+          } else if (obj.x !== undefined && obj.y !== undefined) {
+            obj.x = cx;
+            obj.y = cy;
+          }
+        }
+        if (ops.includes('homing') && item.type === 'projectile') {
+          obj.frozenTimer = 0;
+          obj.homing = true;
+          obj.globalHoming = true;
+          obj.life = Math.max(obj.life || 0, 2.6);
+        }
+        if (ops.includes('return') && item.type === 'projectile') {
+          obj.frozenTimer = 0;
+          obj.boomerang = true;
+          obj.boomerangReturning = true;
+          obj.hitIds.clear();
+        }
+        if (ops.includes('orbit') && item.type === 'projectile') {
+          obj.frozenTimer = 0;
+          obj.orbit = true;
+          obj.orbitAngle = p ? Math.atan2(obj.y - p.y, obj.x - p.x) : 0;
+          obj.orbitRadius = 78;
+          obj.orbitSpeed = 5.0;
+          obj.life = Math.max(obj.life || 0, 3.8);
+        }
+        if (ops.includes('clone')) {
+          const capMap = {
+            projectile: [this.projectiles, 60],
+            minion: [this.minions, 16],
+            turret: [this.turrets, 12],
+            zone: [this.zones, 10],
+            mine: [this.mines, 16],
+            wall: [this.walls, 18],
+          };
+          const pair = capMap[item.type];
+          if (pair && pair[0].length < pair[1]) {
+            const ang = Math.atan2(obj.vy || 0, obj.vx || 1) + Math.PI * 0.5;
+            const offX = Math.cos(ang) * 20;
+            const offY = Math.sin(ang) * 20;
+            let clone = null;
+            if (item.type === 'projectile') {
+              clone = Runecaster.Entities.createProjectile({
+                x: this._clampX(obj.x + offX), y: this._clampY(obj.y + offY),
+                vx: obj.vx, vy: obj.vy, radius: obj.radius, damage: obj.damage,
+                element: obj.element, elementsPresent: obj.elementsPresent ? obj.elementsPresent.slice() : [],
+                color: obj.color, life: Math.max(1.8, obj.life), pierce: obj.pierce, ricochet: obj.ricochet,
+                homing: obj.homing, globalHoming: obj.globalHoming, boomerang: obj.boomerang,
+                orbit: obj.orbit, orbitAngle: (obj.orbitAngle || 0) + 0.8, orbitRadius: obj.orbitRadius,
+                orbitSpeed: obj.orbitSpeed, explosive: obj.explosive, splashRadius: obj.splashRadius,
+                split: obj.split, chainJumps: obj.chainJumps, spellRef: obj.spellRef,
+                tag: obj.tag, tokiWord: obj.tokiWord, hooks: obj.hooks, hookDepth: obj.hookDepth,
+              });
+            } else if (item.type === 'minion') {
+              clone = Runecaster.Entities.createMinion({
+                x: this._clampX(obj.x + offX), y: this._clampY(obj.y + offY),
+                radius: obj.radius, speed: obj.speed, damage: obj.damage,
+                element: obj.element, elementsPresent: obj.elementsPresent ? obj.elementsPresent.slice() : [],
+                color: obj.color, duration: Math.max(3, obj.life), attackCd: obj.attackCd,
+                spellRef: obj.spellRef, tag: obj.tag, tokiWord: obj.tokiWord, hooks: obj.hooks, hookDepth: obj.hookDepth,
+              });
+            } else if (item.type === 'turret') {
+              clone = Runecaster.Entities.createTurret({
+                x: this._clampX(obj.x + offX * 1.5), y: this._clampY(obj.y + offY * 1.5),
+                damage: obj.damage, element: obj.element, elementsPresent: obj.elementsPresent ? obj.elementsPresent.slice() : [],
+                color: obj.color, duration: Math.max(3, obj.life), fireCd: obj.fireCd, modifiers: obj.modifiers,
+                spellRef: obj.spellRef, tag: obj.tag, tokiWord: obj.tokiWord, hooks: obj.hooks, hookDepth: obj.hookDepth,
+              });
+            } else if (item.type === 'zone') {
+              clone = Runecaster.Entities.createZone({
+                x: this._clampX(obj.x + offX * 2), y: this._clampY(obj.y + offY * 2),
+                radius: obj.radius, damage: obj.damage, element: obj.element, elementsPresent: obj.elementsPresent ? obj.elementsPresent.slice() : [],
+                color: obj.color, duration: Math.max(2, obj.life), tickRate: obj.tickRate,
+                pullStrength: obj.pullStrength, pushStrength: obj.pushStrength, isGlobal: obj.isGlobal,
+                spellRef: obj.spellRef, tag: obj.tag, tokiWord: obj.tokiWord, hooks: obj.hooks, hookDepth: obj.hookDepth,
+              });
+            } else if (item.type === 'mine') {
+              clone = Runecaster.Entities.createMine({
+                x: this._clampX(obj.x + offX * 1.5), y: this._clampY(obj.y + offY * 1.5),
+                triggerRadius: obj.triggerRadius, blastRadius: obj.blastRadius, damage: obj.damage,
+                element: obj.element, elementsPresent: obj.elementsPresent ? obj.elementsPresent.slice() : [],
+                color: obj.color, duration: Math.max(4, obj.life), spellRef: obj.spellRef,
+                tag: obj.tag, tokiWord: obj.tokiWord, hooks: obj.hooks, hookDepth: obj.hookDepth,
+              });
+            } else if (item.type === 'wall') {
+              clone = Runecaster.Entities.createWall({
+                x1: this._clampX(obj.x1 + offX * 1.5), y1: this._clampY(obj.y1 + offY * 1.5),
+                x2: this._clampX(obj.x2 + offX * 1.5), y2: this._clampY(obj.y2 + offY * 1.5),
+                thickness: obj.thickness, damage: obj.damage, element: obj.element,
+                color: obj.color, duration: Math.max(3, obj.life), spellRef: obj.spellRef,
+                tag: obj.tag, tokiWord: obj.tokiWord, hooks: obj.hooks, hookDepth: obj.hookDepth,
+              });
+            }
+            if (clone) {
+              clone.frozenTimer = obj.frozenTimer || 0;
+              pair[0].push(clone);
+              newClones.push(clone);
+            }
+          }
+        }
+
+        this.waves.push({ x: item.x, y: item.y, radius: 6, maxRadius: 48, color: obj.color || step.color || '#22d3ee', life: 0.22, maxLife: 0.22 });
+        this._spawnBurst(item.x, item.y, obj.color || step.color || '#22d3ee', 8, 120);
+      }
+
+      if (replacedLast.length > 0) {
+        this.lastCreated = replacedLast;
+      } else if (newClones.length > 0) {
+        this.lastCreated = matched.map((m) => m.obj).concat(newClones);
+      }
+      Runecaster.Audio.playBrewReady();
+    }
+
+    _evaluateCondition(cond) {
+      if (!cond) return false;
+      const p = this.player;
+      let res = false;
+      if (cond.type === 'low_hp') res = p ? (p.hp / p.maxHp) < 0.55 : false;
+      else if (cond.type === 'low_mana') res = p ? (p.mana / p.maxMana) < 0.35 : false;
+      else if (cond.type === 'many_enemies') res = this.enemies.length >= 5;
+      else if (cond.type === 'has_boss') res = this.enemies.some((e) => e.isBoss);
+      else if (cond.type === 'enemy_near') res = p ? this.enemies.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 190) : false;
+      else if (cond.type === 'obj_exists') res = this._selectObjects(cond.selector, this.pointer.x, this.pointer.y).length > 0;
+      return cond.negated ? !res : res;
+    }
+
+    _executeHookStep(step) {
+      const matched = this._selectObjects(step.selector, this.pointer.x, this.pointer.y);
+      if (matched.length === 0) {
+        if (this.player) this._addFloatingText(this.player.x, this.player.y - 36, `Нет объектов для хука: ${step.selector.label}`, '#94a3b8', 0.9);
+        return;
+      }
+      for (let i = 0; i < matched.length; i++) {
+        const obj = matched[i].obj;
+        if (!obj.hooks) obj.hooks = [];
+        obj.hooks.push({ event: step.event, actionSteps: step.actionSteps || [] });
+        this.waves.push({ x: matched[i].x, y: matched[i].y, radius: 6, maxRadius: 42, color: '#fbbf24', life: 0.24, maxLife: 0.24 });
+      }
+      if (this.player) this._addFloatingText(this.player.x, this.player.y - 36, `ХУК: ${step.event}`, '#fbbf24', 0.95);
+    }
+
+    _fireEntityHooks(entity, eventName, x, y, tx, ty) {
+      if (!entity || !entity.hooks || entity.hooks.length === 0) return;
+      if ((entity.hookDepth || 0) >= 2) return;
+      for (let i = 0; i < entity.hooks.length; i++) {
+        const h = entity.hooks[i];
+        if (h.event !== eventName) continue;
+        const acts = h.actionSteps || [];
+        for (let a = 0; a < acts.length; a++) {
+          this._executeStep(acts[a], x, y, tx !== undefined ? tx : x, ty !== undefined ? ty : y, 0.85, false, (entity.hookDepth || 0) + 1);
+        }
+      }
+    }
+
+    _tickEntityHooks(entity, dt, x, y) {
+      if (!entity || !entity.hooks || entity.hooks.length === 0) return;
+      if (entity.hooks.some((h) => h.event === 'tick')) {
+        entity.tickHookTimer = (entity.tickHookTimer !== undefined ? entity.tickHookTimer : 0.85) - dt;
+        if (entity.tickHookTimer <= 0) {
+          entity.tickHookTimer = 0.85;
+          let targetX = this.pointer.x;
+          let targetY = this.pointer.y;
+          if (this.enemies.length > 0) {
+            let best = this.enemies[0];
+            let bestD = Infinity;
+            for (let i = 0; i < this.enemies.length; i++) {
+              const d = Math.hypot(this.enemies[i].x - x, this.enemies[i].y - y);
+              if (d < bestD) { bestD = d; best = this.enemies[i]; }
+            }
+            targetX = best.x;
+            targetY = best.y;
+          }
+          this._fireEntityHooks(entity, 'tick', x, y, targetX, targetY);
+        }
+      }
+      if (entity.nearHookCd > 0) entity.nearHookCd = Math.max(0, entity.nearHookCd - dt);
+      if (entity.nearHookCd <= 0 && entity.hooks.some((h) => h.event === 'near')) {
+        for (let i = 0; i < this.enemies.length; i++) {
+          const en = this.enemies[i];
+          if (Math.hypot(en.x - x, en.y - y) <= 95 + en.radius) {
+            entity.nearHookCd = 0.75;
+            this._fireEntityHooks(entity, 'near', x, y, en.x, en.y);
+            break;
+          }
+        }
       }
     }
 
@@ -1788,7 +2281,7 @@
           const ox = p && pe.playSound ? p.x : pe.ox;
           const oy = p && pe.playSound ? p.y : pe.oy;
           if (pe.playSound) Runecaster.Audio.playCast(pe.spell);
-          this._executeSpell(pe.spell, ox, oy, pe.tx, pe.ty, pe.mult, !pe.playSound);
+          this._executeStep(pe.spell, ox, oy, pe.tx, pe.ty, pe.mult, Boolean(pe.isEcho || !pe.playSound), pe.hookDepth || 0);
         }
       }
 
@@ -1804,6 +2297,8 @@
           this.waves.push({ x: m.x, y: m.y, radius: 14, maxRadius: m.radius, color: m.color, life: 0.36, maxLife: 0.36 });
           this._spawnBurst(m.x, m.y, m.color, 26, 250);
           this._areaSpellHit(m.x, m.y, m.radius, m.damage, m.spell);
+          this._fireEntityHooks(m, 'hit', m.x, m.y, m.x, m.y);
+          this._fireEntityHooks(m, 'expire', m.x, m.y, m.x, m.y);
           if (m.spell.modifiers.split) {
             for (let s = 0; s < 5; s++) {
               const a = (s / 5) * Math.PI * 2;
@@ -1867,7 +2362,11 @@
           }
         }
 
-        if (z.life <= 0) this.zones.splice(i, 1);
+        this._tickEntityHooks(z, dt, z.x, z.y);
+        if (z.life <= 0) {
+          this._fireEntityHooks(z, 'expire', z.x, z.y, z.x, z.y);
+          this.zones.splice(i, 1);
+        }
       }
     }
 
@@ -1934,7 +2433,11 @@
           this.waves.push({ x: m.x, y: m.y, radius: 10, maxRadius: m.blastRadius, color: m.color, life: 0.32, maxLife: 0.32 });
           this._spawnBurst(m.x, m.y, m.color, 20, 210);
           this._areaSpellHit(m.x, m.y, m.blastRadius, m.damage, m.spellRef);
+          this._fireEntityHooks(m, 'hit', m.x, m.y, m.x, m.y);
+          this._fireEntityHooks(m, 'expire', m.x, m.y, m.x, m.y);
           Runecaster.Audio.playReaction('overload');
+        } else {
+          this._tickEntityHooks(m, dt, m.x, m.y);
         }
       }
     }
@@ -1989,35 +2492,45 @@
             t.fireTimer = 0.15;
           }
         }
-        if (t.life <= 0) this.turrets.splice(i, 1);
+        this._tickEntityHooks(t, dt, t.x, t.y);
+        if (t.life <= 0) {
+          this._fireEntityHooks(t, 'expire', t.x, t.y, t.x, t.y);
+          this.turrets.splice(i, 1);
+        }
       }
 
       for (let i = this.minions.length - 1; i >= 0; i--) {
         const m = this.minions[i];
         m.life -= dt;
         m.attackTimer -= dt;
+        if (m.frozenTimer > 0) m.frozenTimer = Math.max(0, m.frozenTimer - dt);
 
-        let target = null;
-        let bestD = (m.spellRef && m.spellRef.modifiers && m.spellRef.modifiers.global) ? Infinity : 620;
-        for (let j = 0; j < this.enemies.length; j++) {
-          const en = this.enemies[j];
-          const d = Math.hypot(en.x - m.x, en.y - m.y);
-          if (d < bestD) { bestD = d; target = en; }
-        }
-        if (target) {
-          const dx = target.x - m.x;
-          const dy = target.y - m.y;
-          const dist = Math.hypot(dx, dy) || 1;
-          if (dist > m.radius + target.radius + 4) {
-            m.x += (dx / dist) * m.speed * dt;
-            m.y += (dy / dist) * m.speed * dt;
+        if (m.frozenTimer <= 0) {
+          let target = null;
+          let bestD = (m.spellRef && m.spellRef.modifiers && m.spellRef.modifiers.global) ? Infinity : 620;
+          for (let j = 0; j < this.enemies.length; j++) {
+            const en = this.enemies[j];
+            const d = Math.hypot(en.x - m.x, en.y - m.y);
+            if (d < bestD) { bestD = d; target = en; }
           }
-          if (dist <= m.radius + target.radius + 14 && m.attackTimer <= 0) {
-            m.attackTimer = m.attackCd;
-            this._applySpellHit(target, m.damage, m.spellRef, m.x, m.y);
+          if (target) {
+            const dx = target.x - m.x;
+            const dy = target.y - m.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            if (dist > m.radius + target.radius + 4) {
+              m.x += (dx / dist) * m.speed * dt;
+              m.y += (dy / dist) * m.speed * dt;
+            }
+            if (dist <= m.radius + target.radius + 14 && m.attackTimer <= 0) {
+              m.attackTimer = m.attackCd;
+              this._applySpellHit(target, m.damage, m.spellRef, m.x, m.y);
+              this._fireEntityHooks(m, 'hit', m.x, m.y, target.x, target.y);
+            }
           }
         }
+        this._tickEntityHooks(m, dt, m.x, m.y);
         if (m.life <= 0) {
+          this._fireEntityHooks(m, 'expire', m.x, m.y, m.x, m.y);
           this._spawnBurst(m.x, m.y, m.color, 10, 110);
           this.minions.splice(i, 1);
         }
@@ -2030,6 +2543,17 @@
 
       for (let i = this.projectiles.length - 1; i >= 0; i--) {
         const pr = this.projectiles[i];
+
+        if (!pr.fromEnemy && pr.frozenTimer > 0) {
+          pr.frozenTimer = Math.max(0, pr.frozenTimer - dt);
+          pr.life -= dt;
+          this._tickEntityHooks(pr, dt, pr.x, pr.y);
+          if (pr.life <= 0) {
+            this._fireEntityHooks(pr, 'expire', pr.x, pr.y, pr.x, pr.y);
+            this.projectiles.splice(i, 1);
+          }
+          continue;
+        }
 
         if (pr.orbit && !pr.fromEnemy) {
           pr.orbitAngle += pr.orbitSpeed * dt;
@@ -2105,9 +2629,11 @@
           }
 
           if (pr.life <= 0 || pr.x < -50 || pr.x > this.width + 50 || pr.y < -50 || pr.y > this.height + 50) {
+            if (!pr.fromEnemy) this._fireEntityHooks(pr, 'expire', pr.x, pr.y, pr.x, pr.y);
             this.projectiles.splice(i, 1);
             continue;
           }
+          if (!pr.fromEnemy) this._tickEntityHooks(pr, dt, pr.x, pr.y);
         }
 
         if (pr.fromEnemy) {
@@ -2139,6 +2665,7 @@
               if (pr.targetId === en.id) pr.targetId = null;
               pr.hitIds.add(en.id);
               this._applySpellHit(en, pr.damage, pr.spellRef, pr.x, pr.y);
+              this._fireEntityHooks(pr, 'hit', pr.x, pr.y, en.x, en.y);
 
               if (pr.explosive && pr.splashRadius > 0) {
                 this.waves.push({ x: pr.x, y: pr.y, radius: 8, maxRadius: pr.splashRadius, color: pr.color, life: 0.24, maxLife: 0.24 });

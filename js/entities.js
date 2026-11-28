@@ -131,6 +131,13 @@
       trail: [],
       isShard: Boolean(opts.isShard),
       reflected: Boolean(opts.reflected),
+      tag: opts.tag || null,
+      tokiWord: opts.tokiWord || null,
+      frozenTimer: 0,
+      hooks: opts.hooks ? opts.hooks.slice() : [],
+      hookDepth: opts.hookDepth || 0,
+      tickHookTimer: 0.85,
+      nearHookCd: 0,
     };
   }
 
@@ -153,6 +160,13 @@
       isGlobal: Boolean(opts.isGlobal),
       spellRef: opts.spellRef || null,
       phase: 0,
+      tag: opts.tag || null,
+      tokiWord: opts.tokiWord || null,
+      frozenTimer: 0,
+      hooks: opts.hooks ? opts.hooks.slice() : [],
+      hookDepth: opts.hookDepth || 0,
+      tickHookTimer: 0.85,
+      nearHookCd: 0,
     };
   }
 
@@ -173,6 +187,13 @@
       modifiers: opts.modifiers || {},
       spellRef: opts.spellRef || null,
       angle: 0,
+      tag: opts.tag || null,
+      tokiWord: opts.tokiWord || null,
+      frozenTimer: 0,
+      hooks: opts.hooks ? opts.hooks.slice() : [],
+      hookDepth: opts.hookDepth || 0,
+      tickHookTimer: 0.85,
+      nearHookCd: 0,
     };
   }
 
@@ -185,11 +206,20 @@
       y2: opts.y2,
       thickness: opts.thickness || 16,
       damage: opts.damage || 26,
+      element: opts.element || 'earth',
+      elementsPresent: opts.elementsPresent || [],
       color: opts.color || '#38bdf8',
       life: opts.duration || 5.0,
       maxLife: opts.duration || 5.0,
       tickTimer: 0.1,
       spellRef: opts.spellRef || null,
+      tag: opts.tag || null,
+      tokiWord: opts.tokiWord || null,
+      frozenTimer: 0,
+      hooks: opts.hooks ? opts.hooks.slice() : [],
+      hookDepth: opts.hookDepth || 0,
+      tickHookTimer: 0.85,
+      nearHookCd: 0,
     };
   }
 
@@ -201,11 +231,20 @@
       triggerRadius: opts.triggerRadius || 42,
       blastRadius: opts.blastRadius || 120,
       damage: opts.damage || 84,
+      element: opts.element || 'fire',
+      elementsPresent: opts.elementsPresent || [],
       color: opts.color || '#f97316',
       armTimer: 0.25,
       life: opts.duration || 10.0,
       maxLife: opts.duration || 10.0,
       spellRef: opts.spellRef || null,
+      tag: opts.tag || null,
+      tokiWord: opts.tokiWord || null,
+      frozenTimer: 0,
+      hooks: opts.hooks ? opts.hooks.slice() : [],
+      hookDepth: opts.hookDepth || 0,
+      tickHookTimer: 0.85,
+      nearHookCd: 0,
     };
   }
 
@@ -219,12 +258,21 @@
       radius: opts.radius || 14,
       speed: opts.speed || 220,
       damage: opts.damage || 24,
+      element: opts.element || 'nature',
+      elementsPresent: opts.elementsPresent || [],
       color: opts.color || '#22c55e',
       life: opts.duration || 8.0,
       maxLife: opts.duration || 8.0,
       attackCd: opts.attackCd || 0.55,
       attackTimer: 0.1,
       spellRef: opts.spellRef || null,
+      tag: opts.tag || null,
+      tokiWord: opts.tokiWord || null,
+      frozenTimer: 0,
+      hooks: opts.hooks ? opts.hooks.slice() : [],
+      hookDepth: opts.hookDepth || 0,
+      tickHookTimer: 0.85,
+      nearHookCd: 0,
     };
   }
 
