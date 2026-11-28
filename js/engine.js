@@ -48,6 +48,22 @@
       this.scrollsCrafted = 0;
       this.spellsCast = 0;
 
+      this.players = [];
+      this.remotePlayer = null;
+      this._activeCasterId = 'p1';
+      this.mp = {
+        active: false,
+        role: null,
+        subMode: 'coop',
+        roomCode: '',
+        scores: { p1: 0, p2: 0 },
+        roundResetTimer: 0,
+        roundBanner: '',
+        syncAccum: 0,
+        inputAccum: 0,
+        pendingEvents: [],
+      };
+
       this.waveDirector = {
         toSpawn: [],
         spawnTimer: 0,
@@ -58,9 +74,15 @@
       this.onRequestFocusInput = null;
       this.onRequestBlurInput = null;
       this.onSlotFlash = null;
+      this.onMpUpdate = null;
     }
 
     resize(width, height) {
+      if (this.mp && this.mp.active) {
+        this.width = 1280;
+        this.height = 720;
+        return;
+      }
       this.width = Math.max(320, width);
       this.height = Math.max(360, height);
       if (this.player) {
@@ -91,7 +113,156 @@
       };
     }
 
+    _createPlayerObj(id, name, accentColor, x, y, isPvp = false) {
+      const maxHp = isPvp ? 180 : 120;
+      const maxMana = isPvp ? 120 : 100;
+      const pl = {
+        id,
+        name,
+        accentColor,
+        x,
+        y,
+        targetX: x,
+        targetY: y,
+        hasMoveTarget: false,
+        netTargetX: x,
+        netTargetY: y,
+        radius: 17,
+        aimAngle: id === 'p2' ? Math.PI : 0,
+        hp: maxHp,
+        maxHp,
+        mana: maxMana,
+        maxMana,
+        manaRegen: isPvp ? 18 : 14,
+        speed: 235,
+        slots: [
+          this._createEmptySlot(0),
+          this._createEmptySlot(1),
+          this._createEmptySlot(2),
+          this._createEmptySlot(3),
+        ],
+        activeSlot: 0,
+        nextOverwriteSlot: 1,
+        downed: false,
+        invulnTimer: 0,
+        hasteTimer: 0,
+        shieldTimer: 0,
+        shieldCharges: 0,
+        shieldReflect: false,
+        shieldColor: accentColor || '#67e8f9',
+        typingSlowScale: 0.2,
+        selfBurn: 0,
+        selfPoison: 0,
+        selfFreeze: 0,
+        selfSlow: 0,
+        selfStun: 0,
+        knockVx: 0,
+        knockVy: 0,
+        hurtFlash: 0,
+        pointer: { x: x + (id === 'p2' ? -120 : 120), y, rmbDown: false, lmbDown: false },
+        moveKeys: { up: false, down: false, left: false, right: false },
+        isTyping: false,
+      };
+      const starter = Runecaster.Spells.compileSpell('sike seli');
+      starter.charges = 3;
+      starter.maxCharges = 3;
+      pl.slots[0] = {
+        index: 0,
+        status: 'ready',
+        spell: starter,
+        brewProgress: starter.brewTime,
+        brewTime: starter.brewTime,
+        charges: 3,
+        maxCharges: 3,
+        cooldown: 0,
+      };
+      return pl;
+    }
+
+    _createPvpProxy(pl) {
+      return {
+        id: 'pvp_' + pl.id,
+        isPlayerProxy: true,
+        playerId: pl.id,
+        type: 'mage',
+        x: pl.x,
+        y: pl.y,
+        vx: 0,
+        vy: 0,
+        radius: pl.radius,
+        hp: pl.hp,
+        maxHp: pl.maxHp,
+        speed: 0,
+        damage: 0,
+        color: pl.accentColor,
+        statuses: Runecaster.Entities.createEnemy('dummy', pl.x, pl.y, 1).statuses,
+        hitFlash: 0,
+        _fusionCd: 0,
+        armored: false,
+        shieldHp: 0,
+        shieldElement: null,
+        isBoss: false,
+        isDummy: false,
+      };
+    }
+
+    _getPlayerById(id) {
+      if (this.players && this.players.length > 0) {
+        const found = this.players.find((pl) => pl.id === id);
+        if (found) return found;
+      }
+      return this.player;
+    }
+
+    _getNearestAlivePlayer(x, y) {
+      const list = (this.players && this.players.length > 0) ? this.players : (this.player ? [this.player] : []);
+      let best = null;
+      let bestD = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const pl = list[i];
+        if (!pl || pl.downed || pl.hp <= 0) continue;
+        const d = Math.hypot(pl.x - x, pl.y - y);
+        if (d < bestD) { bestD = d; best = pl; }
+      }
+      return best || this.player;
+    }
+
+    _withCaster(caster, fn) {
+      if (!caster) return fn();
+      const prevPlayer = this.player;
+      const prevPointer = this.pointer;
+      const prevCasterId = this._activeCasterId;
+      const prevOverwrite = this.nextOverwriteSlot;
+      this.player = caster;
+      if (caster.id !== 'p1' && caster.pointer) {
+        this.pointer = caster.pointer;
+      }
+      this._activeCasterId = caster.id || 'p1';
+      this.nextOverwriteSlot = caster.nextOverwriteSlot !== undefined ? caster.nextOverwriteSlot : 1;
+      try {
+        return fn();
+      } finally {
+        caster.nextOverwriteSlot = this.nextOverwriteSlot;
+        this.player = prevPlayer;
+        this.pointer = prevPointer;
+        this._activeCasterId = prevCasterId;
+        this.nextOverwriteSlot = prevOverwrite;
+      }
+    }
+
+    _shouldIgnoreTarget(en, ownerId) {
+      return Boolean(en && en.isPlayerProxy && ownerId && en.playerId === ownerId);
+    }
+
     startGame(mode = 'arena') {
+      this.mp.active = false;
+      this.mp.role = null;
+      this.mp.pendingEvents = [];
+      this.mp.roundBanner = '';
+      this.mp.roundResetTimer = 0;
+      this.remotePlayer = null;
+      this._activeCasterId = 'p1';
+
       this.mode = mode;
       this.state = 'playing';
       this.time = 0;
@@ -103,56 +274,8 @@
       const cx = this.width / 2;
       const cy = (this.height - this.playBottomMargin) / 2 + 20;
 
-      this.player = {
-        x: cx,
-        y: cy,
-        targetX: cx,
-        targetY: cy,
-        hasMoveTarget: false,
-        radius: 17,
-        aimAngle: 0,
-        hp: 120,
-        maxHp: 120,
-        mana: 100,
-        maxMana: 100,
-        manaRegen: 14,
-        speed: 235,
-        slots: [
-          this._createEmptySlot(0),
-          this._createEmptySlot(1),
-          this._createEmptySlot(2),
-          this._createEmptySlot(3),
-        ],
-        activeSlot: 0,
-        invulnTimer: 0,
-        shieldTimer: 0,
-        shieldCharges: 0,
-        shieldReflect: false,
-        shieldColor: '#67e8f9',
-        typingSlowScale: 0.2,
-        selfBurn: 0,
-        selfPoison: 0,
-        selfFreeze: 0,
-        selfSlow: 0,
-        selfStun: 0,
-        knockVx: 0,
-        knockVy: 0,
-        hurtFlash: 0,
-      };
-
-      const starter = Runecaster.Spells.compileSpell('sike seli');
-      starter.charges = 3;
-      starter.maxCharges = 3;
-      this.player.slots[0] = {
-        index: 0,
-        status: 'ready',
-        spell: starter,
-        brewProgress: starter.brewTime,
-        brewTime: starter.brewTime,
-        charges: 3,
-        maxCharges: 3,
-        cooldown: 0,
-      };
+      this.player = this._createPlayerObj('p1', 'Маг 1', '#38bdf8', cx, cy, false);
+      this.players = [this.player];
 
       this.enemies = [];
       this.projectiles = [];
@@ -185,6 +308,115 @@
       }
 
       if (this.onStateChange) this.onStateChange(this.state);
+    }
+
+    startMultiplayer(role, subMode = 'coop', roomCode = '') {
+      this.width = 1280;
+      this.height = 720;
+      this.mode = subMode === 'pvp' ? 'mp_pvp' : 'mp_coop';
+      this.state = 'playing';
+      this.time = 0;
+      this.hitstop = 0;
+      this.shakeTime = 0;
+      this.shakeMag = 0;
+      this.isTyping = false;
+      this.moveKeys = { up: false, down: false, left: false, right: false };
+
+      this.mp = {
+        active: true,
+        role,
+        subMode: subMode === 'pvp' ? 'pvp' : 'coop',
+        roomCode: roomCode || '',
+        scores: { p1: 0, p2: 0 },
+        roundResetTimer: 0,
+        roundBanner: '',
+        syncAccum: 0,
+        inputAccum: 0,
+        pendingEvents: [],
+      };
+
+      const cy = (this.height - this.playBottomMargin) * 0.5 + 15;
+      const isPvp = this.mp.subMode === 'pvp';
+      const p1 = this._createPlayerObj('p1', 'Маг 1', '#38bdf8', 320, cy, isPvp);
+      const p2 = this._createPlayerObj('p2', 'Маг 2', '#e879f9', 960, cy, isPvp);
+      this.players = [p1, p2];
+
+      if (role === 'host') {
+        this.player = p1;
+        this.remotePlayer = p2;
+        this._activeCasterId = 'p1';
+      } else {
+        this.player = p2;
+        this.remotePlayer = p1;
+        this._activeCasterId = 'p2';
+      }
+
+      this.enemies = [];
+      this.projectiles = [];
+      this.zones = [];
+      this.turrets = [];
+      this.walls = [];
+      this.mines = [];
+      this.minions = [];
+      this.slashes = [];
+      this.waves = [];
+      this.beams = [];
+      this.lightnings = [];
+      this.manaOrbs = [];
+      this.craters = [];
+      this.particles = [];
+      this.floatingTexts = [];
+      this.pendingMeteors = [];
+      this.pendingEchoes = [];
+      this.lastCreated = [];
+      this.nextOverwriteSlot = 1;
+      this.wave = 1;
+      this.scrollsCrafted = 0;
+      this.spellsCast = 0;
+
+      if (role === 'host') {
+        if (isPvp) {
+          this.enemies = [this._createPvpProxy(p1), this._createPvpProxy(p2)];
+          this._addFloatingText(this.width * 0.5, cy - 80, 'ДУЭЛЬ МАГОВ — БОЙ!', '#fde047', 1.3, -24);
+        } else {
+          this._startWave(1);
+        }
+        if (Runecaster.Net && Runecaster.Net.send) {
+          Runecaster.Net.send({ type: 'welcome', subMode: this.mp.subMode, width: this.width, height: this.height });
+        }
+      }
+
+      if (this.onStateChange) this.onStateChange(this.state);
+      if (this.onMpUpdate) this.onMpUpdate();
+    }
+
+    restartMultiplayerMatch() {
+      if (!this.mp.active) return;
+      if (this.mp.role === 'guest') {
+        if (Runecaster.Net && Runecaster.Net.send) {
+          Runecaster.Net.send({ type: 'request_restart' });
+        }
+        return;
+      }
+      const sub = this.mp.subMode;
+      const code = this.mp.roomCode;
+      this.startMultiplayer('host', sub, code);
+      if (Runecaster.Net && Runecaster.Net.send) {
+        Runecaster.Net.send({ type: 'restart', subMode: sub });
+      }
+    }
+
+    leaveMultiplayer() {
+      this.mp.active = false;
+      this.mp.role = null;
+      this.mp.pendingEvents = [];
+      this.remotePlayer = null;
+      this.players = [];
+      this.state = 'menu';
+      if (Runecaster.Net && Runecaster.Net.disconnect) {
+        Runecaster.Net.disconnect(true);
+      }
+      if (this.onStateChange) this.onStateChange('menu');
     }
 
     spawnSandboxSetup() {
@@ -265,6 +497,17 @@
 
       this.waveDirector.toSpawn = list;
       this.waveDirector.spawnTimer = 1.2;
+      if (this.mp.active && this.mp.subMode === 'coop') {
+        for (let i = 0; i < this.players.length; i++) {
+          const pl = this.players[i];
+          if (pl.downed || pl.hp <= 0) {
+            pl.downed = false;
+            pl.hp = Math.round(pl.maxHp * 0.65);
+            pl.mana = pl.maxMana;
+            this._addFloatingText(pl.x, pl.y - 42, 'ВОЗРОЖДЕНИЕ!', '#4ade80', 1.15);
+          }
+        }
+      }
       Runecaster.Audio.playWaveClear();
     }
 
@@ -312,6 +555,15 @@
         return null;
       }
 
+      if (this.mp.active && this.mp.role === 'guest') {
+        if (Runecaster.Net && Runecaster.Net.send) {
+          Runecaster.Net.send({ type: 'submit_spell', text, slotIdx: preferredSlot });
+        }
+        this.setTyping(false);
+        if (this.onRequestBlurInput) this.onRequestBlurInput();
+        return { forwarded: true };
+      }
+
       const spell = Runecaster.Spells.compileSpell(text);
       if (!spell.valid) {
         const reason = (spell.backfire && spell.backfire.reasons[0]) || 'Неизвестные слова';
@@ -342,9 +594,10 @@
       }
 
       const instant = this.mode === 'sandbox' && this.sandboxInstantBrew;
+      const brewMult = (this.mp.active && this.mp.subMode === 'pvp') ? 0.75 : 1.0;
       const slot = p.slots[slotIdx];
       slot.spell = spell;
-      slot.brewTime = instant ? 0.05 : spell.brewTime;
+      slot.brewTime = instant ? 0.05 : +(spell.brewTime * brewMult).toFixed(2);
       slot.brewProgress = instant ? slot.brewTime : 0;
       slot.charges = spell.charges;
       slot.maxCharges = spell.charges;
@@ -453,6 +706,14 @@
     castSlot(slotIdx) {
       const p = this.player;
       if (!p || this.state !== 'playing') return;
+      if (p.downed) return;
+      if (this.mp.active && this.mp.role === 'guest') {
+        p.activeSlot = slotIdx;
+        if (Runecaster.Net && Runecaster.Net.send) {
+          Runecaster.Net.send({ type: 'cast_slot', slotIdx });
+        }
+        return;
+      }
       const slot = p.slots[slotIdx];
       if (!slot) return;
 
@@ -531,6 +792,7 @@
             playSound: st.kind !== 'mutate',
             isEcho: false,
             hookDepth: 0,
+            casterId: p.id || 'p1',
           });
         }
 
@@ -546,6 +808,7 @@
             playSound: false,
             isEcho: true,
             hookDepth: 0,
+            casterId: p.id || 'p1',
           });
         }
 
@@ -630,6 +893,9 @@
         return;
       }
 
+      const ownerId = this._activeCasterId || (this.player && this.player.id) || 'p1';
+      if (step.kind === 'spell') step._ownerId = ownerId;
+
       const p0 = this.projectiles.length;
       const z0 = this.zones.length;
       const t0 = this.turrets.length;
@@ -654,6 +920,7 @@
           const ent = created[i];
           if (step.tag) ent.tag = step.tag;
           if (step.headWord) ent.tokiWord = step.headWord;
+          ent.ownerId = ownerId;
           ent.hookDepth = hookDepth;
           if (!ent.hooks) ent.hooks = [];
         }
@@ -1036,6 +1303,8 @@
         return;
       }
       const p = this.player;
+      const ownerId = spell._ownerId || this._activeCasterId || (p && p.id) || 'p1';
+      spell._ownerId = ownerId;
       const angle = Math.atan2(ty - oy, tx - ox);
       const cx = this._clampX(tx);
       const cy = this._clampY(ty);
@@ -1043,8 +1312,12 @@
       const elList = spell.elements.length ? spell.elements : ['arcane'];
       const durMult = mods.long ? 1.7 : 1.0;
       const arenaDiag = Math.hypot(this.width, this.height);
-      const liveEnemies = this.enemies.filter((e) => e.hp > 0);
+      const liveEnemies = this.enemies.filter((e) => e.hp > 0 && !this._shouldIgnoreTarget(e, ownerId));
       const hitDmg = Math.round(spell.damage * mult);
+
+      if (!isEcho && spell.compoundName) {
+        this._addFloatingText(ox, oy - 48, `✦ ${spell.compoundName.toUpperCase()}!`, spell.color, 1.08, -42);
+      }
 
       switch (spell.form) {
         case 'projectile': {
@@ -1347,6 +1620,7 @@
           });
           for (let i = 0; i < this.enemies.length; i++) {
             const en = this.enemies[i];
+            if (this._shouldIgnoreTarget(en, ownerId)) continue;
             const d = Math.hypot(en.x - ox, en.y - oy);
             if (d <= rad + en.radius) {
               const ea = Math.atan2(en.y - oy, en.x - ox);
@@ -1416,6 +1690,7 @@
           const len = 820;
           const width = Math.max(18, spell.radius);
           const total = Math.min(4, spell.count);
+          let firstBeamHit = null;
           for (let b = 0; b < total; b++) {
             const offset = total === 1 ? 0 : (b / (total - 1) - 0.5) * 0.28;
             const a = angle + offset;
@@ -1428,16 +1703,30 @@
             const lenSq = dx * dx + dy * dy || 1;
             for (let i = 0; i < this.enemies.length; i++) {
               const en = this.enemies[i];
+              if (this._shouldIgnoreTarget(en, ownerId)) continue;
               const t = Math.max(0, Math.min(1, ((en.x - ox) * dx + (en.y - oy) * dy) / lenSq));
               const px = ox + t * dx;
               const py = oy + t * dy;
               if (Math.hypot(en.x - px, en.y - py) <= en.radius + width * 0.65) {
+                if (!firstBeamHit) firstBeamHit = en;
                 this._applySpellHit(en, hitDmg, spell, ox, oy);
                 if (mods.explosive) this._triggerSplash(en.x, en.y, 85, Math.round(hitDmg * 0.55), spell, en.id);
                 if (mods.chain) this._chainFromEnemy(en, Math.max(3, spell.chainJumps), Math.round(hitDmg * 0.65), spell, spell.color);
                 if (mods.split) this._emitShards(en.x, en.y, 3, Math.round(hitDmg * 0.4), spell, en.id);
               }
             }
+          }
+          if (mods.leaveZone) {
+            const zx = firstBeamHit ? firstBeamHit.x : this._clampX(ox + Math.cos(angle) * 240);
+            const zy = firstBeamHit ? firstBeamHit.y : this._clampY(oy + Math.sin(angle) * 240);
+            this.zones.push(
+              Runecaster.Entities.createZone({
+                x: zx, y: zy, radius: Math.max(85, Math.round(spell.radius * 1.4)),
+                damage: Math.max(12, Math.round(hitDmg * 0.35)),
+                element: spell.primaryElement, elementsPresent: elList, color: spell.color,
+                duration: 2.8 * durMult, tickRate: 0.36, pullStrength: mods.pull ? 180 : 0, spellRef: spell,
+              })
+            );
           }
           this.addShake(5, 0.14);
           break;
@@ -1473,6 +1762,7 @@
           let bestDist = 520;
           for (let i = 0; i < this.enemies.length; i++) {
             const en = this.enemies[i];
+            if (this._shouldIgnoreTarget(en, ownerId)) continue;
             const d = Math.hypot(en.x - cx, en.y - cy);
             if (d < bestDist) { bestDist = d; first = en; }
           }
@@ -1488,6 +1778,7 @@
           break;
         }
         case 'wave': {
+          const hitEnemies = [];
           if (mods.global) {
             const rad = Math.max(spell.radius, arenaDiag);
             this.waves.push({ x: ox, y: oy, radius: 14, maxRadius: rad, color: spell.color, life: 0.55, maxLife: 0.55 });
@@ -1496,7 +1787,29 @@
               this.projectiles = this.projectiles.filter((pr) => !pr.fromEnemy);
             }
             for (let i = 0; i < liveEnemies.length; i++) {
-              this._applySpellHit(liveEnemies[i], hitDmg, spell, ox, oy);
+              const en = liveEnemies[i];
+              hitEnemies.push(en);
+              this._applySpellHit(en, hitDmg, spell, ox, oy);
+            }
+            if (mods.explosive) {
+              for (let k = 0; k < Math.min(3, hitEnemies.length); k++) {
+                this._triggerSplash(hitEnemies[k].x, hitEnemies[k].y, 75, Math.round(hitDmg * 0.5), spell, hitEnemies[k].id);
+              }
+            }
+            if (mods.chain) {
+              for (let k = 0; k < Math.min(3, hitEnemies.length); k++) {
+                this._chainFromEnemy(hitEnemies[k], Math.max(3, spell.chainJumps), Math.round(hitDmg * 0.6), spell, spell.color);
+              }
+            }
+            if (mods.split) this._emitShards(ox, oy, 6, Math.round(hitDmg * 0.45), spell, null);
+            if (mods.leaveZone) {
+              this.zones.push(
+                Runecaster.Entities.createZone({
+                  x: ox, y: oy, radius: Math.round(spell.radius * 1.15), damage: Math.max(12, Math.round(hitDmg * 0.38)),
+                  element: spell.primaryElement, elementsPresent: elList, color: spell.color,
+                  duration: 3.0 * durMult, tickRate: 0.36, pullStrength: mods.pull ? 180 : 0, spellRef: spell,
+                })
+              );
             }
             this._spawnBurst(ox, oy, spell.color, 30, 260);
             this.addShake(7, 0.2);
@@ -1509,8 +1822,20 @@
           }
           for (let i = 0; i < this.enemies.length; i++) {
             const en = this.enemies[i];
+            if (this._shouldIgnoreTarget(en, ownerId)) continue;
             if (Math.hypot(en.x - ox, en.y - oy) <= rad + en.radius) {
+              hitEnemies.push(en);
               this._applySpellHit(en, hitDmg, spell, ox, oy);
+            }
+          }
+          if (mods.explosive) {
+            for (let k = 0; k < Math.min(3, hitEnemies.length); k++) {
+              this._triggerSplash(hitEnemies[k].x, hitEnemies[k].y, 75, Math.round(hitDmg * 0.5), spell, hitEnemies[k].id);
+            }
+          }
+          if (mods.chain) {
+            for (let k = 0; k < Math.min(3, hitEnemies.length); k++) {
+              this._chainFromEnemy(hitEnemies[k], Math.max(3, spell.chainJumps), Math.round(hitDmg * 0.6), spell, spell.color);
             }
           }
           if (mods.split) this._emitShards(ox, oy, 6, Math.round(hitDmg * 0.45), spell, null);
@@ -1528,11 +1853,13 @@
         }
         case 'blast': {
           const rad = spell.radius;
+          const hitEnemies = [];
           if (mods.global) {
             this.waves.push({ x: ox, y: oy, radius: 14, maxRadius: arenaDiag * 0.85, color: spell.color, life: 0.45, maxLife: 0.45 });
             this._spawnBurst(ox, oy, spell.color, 20, 220);
             for (let i = 0; i < liveEnemies.length; i++) {
               const en = liveEnemies[i];
+              hitEnemies.push(en);
               this._applySpellHit(en, hitDmg, spell, ox, oy);
               this.waves.push({ x: en.x, y: en.y, radius: 8, maxRadius: 65, color: spell.color, life: 0.25, maxLife: 0.25 });
               this._spawnBurst(en.x, en.y, spell.color, 8, 120);
@@ -1543,11 +1870,31 @@
             this._spawnBurst(cx, cy, spell.color, 18, 190);
             for (let i = 0; i < this.enemies.length; i++) {
               const en = this.enemies[i];
+              if (this._shouldIgnoreTarget(en, ownerId)) continue;
               if (Math.hypot(en.x - cx, en.y - cy) <= rad + en.radius) {
+                hitEnemies.push(en);
                 this._applySpellHit(en, hitDmg, spell, ox, oy);
               }
             }
             this.addShake(4, 0.12);
+          }
+          if (mods.explosive) {
+            for (let k = 0; k < Math.min(3, hitEnemies.length); k++) {
+              this._triggerSplash(hitEnemies[k].x, hitEnemies[k].y, 75, Math.round(hitDmg * 0.55), spell, hitEnemies[k].id);
+            }
+          }
+          if (mods.chain && hitEnemies.length > 0) {
+            this._chainFromEnemy(hitEnemies[0], Math.max(3, spell.chainJumps), Math.round(hitDmg * 0.65), spell, spell.color);
+          }
+          if (mods.split) this._emitShards(cx, cy, 4, Math.round(hitDmg * 0.45), spell, null);
+          if (mods.leaveZone) {
+            this.zones.push(
+              Runecaster.Entities.createZone({
+                x: cx, y: cy, radius: Math.round(rad * 0.8), damage: Math.max(12, Math.round(hitDmg * 0.35)),
+                element: spell.primaryElement, elementsPresent: elList, color: spell.color,
+                duration: 2.8 * durMult, tickRate: 0.36, pullStrength: mods.pull ? 180 : 0, spellRef: spell,
+              })
+            );
           }
           break;
         }
@@ -1809,14 +2156,27 @@
           break;
         }
         case 'shield': {
+          const hadDebuff = (p.selfBurn > 0 || p.selfPoison > 0 || p.selfFreeze > 0 || p.selfSlow > 0 || p.selfStun > 0);
           if (mods.global) {
             p.shieldTimer = 8.0 * durMult;
             p.shieldCharges = 4 + (mods.power ? 1 : 0) + (mods.giant ? 1 : 0);
             p.shieldReflect = true;
             p.shieldColor = spell.color;
-            const healAmt = (mods.vampiric || spell.primaryElement === 'light') ? 35 : 15;
+            const healAmt = (mods.vampiric && mods.mana_drain) ? 45 : (mods.vampiric || spell.primaryElement === 'light') ? 35 : 15;
             p.hp = Math.min(p.maxHp, p.hp + healAmt);
             this._addFloatingText(p.x, p.y - 36, `+${healAmt} HP`, '#4ade80', 1.05);
+            if (mods.mana_drain) {
+              p.mana = Math.min(p.maxMana, p.mana + 45);
+              this._addFloatingText(p.x, p.y - 54, '+45 МАНА', '#38bdf8', 0.98);
+            }
+            if (mods.vampiric && mods.mana_drain) {
+              p.selfBurn = 0; p.selfPoison = 0; p.selfFreeze = 0; p.selfSlow = 0; p.selfStun = 0;
+              if (hadDebuff) this._addFloatingText(p.x, p.y - 70, 'ОЧИЩЕНИЕ!', '#bae6fd', 1.0);
+            }
+            if (mods.fast) {
+              p.hasteTimer = Math.max(p.hasteTimer || 0, 4.0);
+              this._addFloatingText(p.x, p.y - 72, 'УСКОРЕНИЕ!', '#fde047', 0.96);
+            }
             for (let i = 0; i < this.projectiles.length; i++) {
               const pr = this.projectiles[i];
               if (pr.fromEnemy) {
@@ -1840,12 +2200,26 @@
           p.shieldReflect = Boolean(mods.ricochet || spell.primaryElement === 'light' || spell.primaryElement === 'ice');
           p.shieldColor = spell.color;
           if (mods.vampiric || spell.primaryElement === 'light') {
-            p.hp = Math.min(p.maxHp, p.hp + 20);
-            this._addFloatingText(p.x, p.y - 36, '+20 HP', '#4ade80', 1.0);
+            const healAmt = (mods.vampiric && mods.mana_drain) ? 30 : 20;
+            p.hp = Math.min(p.maxHp, p.hp + healAmt);
+            this._addFloatingText(p.x, p.y - 36, `+${healAmt} HP`, '#4ade80', 1.0);
+          }
+          if (mods.mana_drain) {
+            p.mana = Math.min(p.maxMana, p.mana + 35);
+            this._addFloatingText(p.x, p.y - 54, '+35 МАНА', '#38bdf8', 0.96);
+          }
+          if (mods.vampiric && mods.mana_drain) {
+            p.selfBurn = 0; p.selfPoison = 0; p.selfFreeze = 0; p.selfSlow = 0; p.selfStun = 0;
+            if (hadDebuff) this._addFloatingText(p.x, p.y - 70, 'ОЧИЩЕНИЕ!', '#bae6fd', 1.0);
+          }
+          if (mods.fast) {
+            p.hasteTimer = Math.max(p.hasteTimer || 0, 4.0);
+            this._addFloatingText(p.x, p.y - 72, 'УСКОРЕНИЕ!', '#fde047', 0.96);
           }
           this.waves.push({ x: ox, y: oy, radius: 12, maxRadius: spell.radius, color: spell.color, life: 0.34, maxLife: 0.34 });
           for (let i = 0; i < this.enemies.length; i++) {
             const en = this.enemies[i];
+            if (this._shouldIgnoreTarget(en, ownerId)) continue;
             if (Math.hypot(en.x - ox, en.y - oy) <= spell.radius + en.radius) {
               this._applySpellHit(en, hitDmg, spell, ox, oy);
             }
@@ -1908,13 +2282,36 @@
             p.hasMoveTarget = false;
             p.invulnTimer = Math.max(p.invulnTimer, 0.35);
 
+            if (mods.push || mods.stun) {
+              this.beams.push({ x1: startX, y1: startY, x2: destX, y2: destY, width: Math.max(28, spell.radius * 0.35), color: spell.color, life: 0.32, maxLife: 0.32 });
+              const sdx = destX - startX;
+              const sdy = destY - startY;
+              const sLenSq = sdx * sdx + sdy * sdy || 1;
+              for (let j = 0; j < this.enemies.length; j++) {
+                const en = this.enemies[j];
+                if (this._shouldIgnoreTarget(en, ownerId)) continue;
+                const t = Math.max(0, Math.min(1, ((en.x - startX) * sdx + (en.y - startY) * sdy) / sLenSq));
+                const px = startX + t * sdx;
+                const py = startY + t * sdy;
+                if (Math.hypot(en.x - px, en.y - py) <= en.radius + 42) {
+                  this._applySpellHit(en, hitDmg, spell, startX, startY);
+                  en.statuses.stun = Math.max(en.statuses.stun, 1.2);
+                  const segLen = Math.hypot(sdx, sdy) || 1;
+                  en.vx += (sdx / segLen) * 260;
+                  en.vy += (sdy / segLen) * 260;
+                }
+              }
+            }
+
             this._areaSpellHit(destX, destY, spell.radius, hitDmg, spell);
             this.waves.push({ x: destX, y: destY, radius: 10, maxRadius: spell.radius, color: spell.color, life: 0.34, maxLife: 0.34 });
             this.lightnings.push({ points: [{ x: startX, y: startY }, { x: destX, y: destY }], color: spell.color, life: 0.28, maxLife: 0.28 });
             if (mods.leaveZone) {
+              const zx = spell.primaryElement === 'time' ? startX : destX;
+              const zy = spell.primaryElement === 'time' ? startY : destY;
               this.zones.push(
                 Runecaster.Entities.createZone({
-                  x: destX, y: destY, radius: Math.round(spell.radius * 0.85), damage: Math.max(12, Math.round(hitDmg * 0.35)),
+                  x: zx, y: zy, radius: Math.round(spell.radius * 0.85), damage: Math.max(12, Math.round(hitDmg * 0.35)),
                   element: spell.primaryElement, elementsPresent: elList, color: spell.color,
                   duration: 3.0 * durMult, tickRate: 0.36, pullStrength: mods.pull || spell.primaryElement === 'void' ? 215 : 0, spellRef: spell,
                 })
@@ -2002,43 +2399,185 @@
 
     _triggerSplash(x, y, radius, damage, spell, excludeId) {
       const col = (spell && spell.color) || '#ff5722';
+      const ownerId = (spell && spell._ownerId) || this._activeCasterId || null;
       this.waves.push({ x, y, radius: 8, maxRadius: radius, color: col, life: 0.24, maxLife: 0.24 });
       for (let i = 0; i < this.enemies.length; i++) {
         const other = this.enemies[i];
+        if (this._shouldIgnoreTarget(other, ownerId)) continue;
         if (other.id !== excludeId && Math.hypot(other.x - x, other.y - y) <= radius) {
           this._applySpellHit(other, damage, spell, x, y);
         }
       }
     }
 
-    _emitShards(x, y, count, damage, spell, excludeId) {
+    _emitShards(x, y, count, damage, spell, excludeId, ownerOverride) {
       const col = (spell && spell.color) || '#93c5fd';
       const el = (spell && spell.primaryElement) || 'arcane';
       const els = (spell && spell.elements) || [];
-      const hitIds = excludeId ? new Set([excludeId]) : new Set();
+      const ownerId = ownerOverride || (spell && spell._ownerId) || this._activeCasterId || 'p1';
+      const hitIds = (excludeId instanceof Set || Array.isArray(excludeId))
+        ? new Set(excludeId)
+        : (excludeId ? new Set([excludeId]) : new Set());
       for (let s = 0; s < count; s++) {
         const a = (s / count) * Math.PI * 2 + 0.2;
-        this.projectiles.push(
-          Runecaster.Entities.createProjectile({
-            x, y, vx: Math.cos(a) * 500, vy: Math.sin(a) * 500,
-            radius: 5, damage, element: el, elementsPresent: els, color: col,
-            life: 0.7, isShard: true, spellRef: spell, hitIds: new Set(hitIds),
-          })
-        );
+        const sh = Runecaster.Entities.createProjectile({
+          x, y, vx: Math.cos(a) * 500, vy: Math.sin(a) * 500,
+          radius: 5, damage, element: el, elementsPresent: els, color: col,
+          life: 0.7, isShard: true, spellRef: spell, hitIds: new Set(hitIds),
+        });
+        sh.ownerId = ownerId;
+        this.projectiles.push(sh);
       }
     }
 
     _areaSpellHit(x, y, radius, damage, spell) {
+      const ownerId = (spell && spell._ownerId) || this._activeCasterId || null;
       for (let i = 0; i < this.enemies.length; i++) {
         const en = this.enemies[i];
+        if (this._shouldIgnoreTarget(en, ownerId)) continue;
         if (Math.hypot(en.x - x, en.y - y) <= radius + en.radius) {
           this._applySpellHit(en, damage, spell, x, y);
         }
       }
     }
 
+    _applyPvpSpellHit(proxy, baseDamage, spell, srcX, srcY) {
+      const targetP = this._getPlayerById(proxy.playerId);
+      if (!targetP || targetP.hp <= 0 || targetP.invulnTimer > 0) return;
+
+      const mods = (spell && spell.modifiers) || {};
+      const elList = spell && spell.elements && spell.elements.length ? spell.elements : [];
+      const primary = (spell && spell.primaryElement) || 'arcane';
+      const ownerId = (spell && spell._ownerId) || this._activeCasterId || null;
+      const casterP = ownerId ? this._getPlayerById(ownerId) : null;
+
+      if (targetP.shieldTimer > 0 && targetP.shieldCharges > 0) {
+        targetP.shieldCharges--;
+        targetP.invulnTimer = 0.4;
+        if (targetP.shieldCharges <= 0) targetP.shieldTimer = 0;
+        this._addFloatingText(targetP.x, targetP.y - 32, 'БЛОК ЩИТОМ', targetP.shieldColor || '#67e8f9', 0.95);
+        this._spawnBurst(targetP.x, targetP.y, targetP.shieldColor || '#67e8f9', 12, 140);
+        Runecaster.Audio.playShieldBreak();
+        return;
+      }
+
+      let dmg = baseDamage;
+      if (proxy.statuses.poison > 0) dmg = Math.round(dmg * 1.25);
+      if (proxy.statuses.curse > 0) dmg = Math.round(dmg * 1.35);
+      if (mods.execute && targetP.hp / targetP.maxHp <= 0.35) {
+        dmg = Math.round(dmg * 1.6);
+      }
+
+      let reacted = false;
+      for (let i = 0; i < elList.length; i++) {
+        const res = Runecaster.Spells.checkReaction(proxy.statuses, elList[i]);
+        if (res) {
+          res.consume.forEach((k) => { proxy.statuses[k] = 0; });
+          this._triggerReaction(res.reaction, proxy, dmg, ownerId);
+          dmg = Math.round(dmg * (res.reaction.id === 'superconduct' ? 1.85 : 1.22));
+          reacted = true;
+          break;
+        }
+      }
+      if (!reacted && spell && spell.fusionReaction && (!proxy._fusionCd || proxy._fusionCd <= 0)) {
+        proxy._fusionCd = 0.85;
+        this._triggerReaction(spell.fusionReaction, proxy, dmg, ownerId);
+        dmg = Math.round(dmg * (spell.fusionReaction.id === 'superconduct' ? 1.45 : 1.2));
+      }
+
+      const stDur = mods.long ? 1.3 : 1.0;
+      for (let i = 0; i < elList.length; i++) {
+        const el = elList[i];
+        if (el === 'fire' || el === 'cosmic') { proxy.statuses.burn = Math.max(proxy.statuses.burn, 2.5 * stDur); targetP.selfBurn = Math.max(targetP.selfBurn, 2.0 * stDur); }
+        else if (el === 'ice') { proxy.statuses.chill = Math.max(proxy.statuses.chill, 2.2 * stDur); targetP.selfSlow = Math.max(targetP.selfSlow, 1.4 * stDur); }
+        else if (el === 'lightning') proxy.statuses.shock = Math.max(proxy.statuses.shock, 2.5 * stDur);
+        else if (el === 'void') proxy.statuses.voidMark = Math.max(proxy.statuses.voidMark, 3.0 * stDur);
+        else if (el === 'poison') { proxy.statuses.poison = Math.max(proxy.statuses.poison, 2.5 * stDur); targetP.selfPoison = Math.max(targetP.selfPoison, 2.0 * stDur); }
+        else if (el === 'water') proxy.statuses.wet = Math.max(proxy.statuses.wet, 2.5 * stDur);
+        else if (el === 'wind') proxy.statuses.wind = Math.max(proxy.statuses.wind, 2.2 * stDur);
+        else if (el === 'earth') proxy.statuses.earth = Math.max(proxy.statuses.earth, 2.2 * stDur);
+      }
+      if (mods.freeze) targetP.selfFreeze = Math.max(targetP.selfFreeze, 0.85 * stDur);
+      if (mods.stun) targetP.selfStun = Math.max(targetP.selfStun, 0.65 * stDur);
+      if (mods.slow) targetP.selfSlow = Math.max(targetP.selfSlow, 1.5 * stDur);
+
+      if (srcX !== undefined && (mods.push || mods.pullToPlayer)) {
+        const sign = mods.pullToPlayer && casterP ? -1 : 1;
+        const rx = mods.pullToPlayer && casterP ? targetP.x - casterP.x : targetP.x - srcX;
+        const ry = mods.pullToPlayer && casterP ? targetP.y - casterP.y : targetP.y - srcY;
+        const d = Math.hypot(rx, ry) || 1;
+        targetP.knockVx += (rx / d) * 260 * sign;
+        targetP.knockVy += (ry / d) * 260 * sign;
+      }
+
+      if ((mods.vampiric || elList.includes('light')) && casterP) {
+        casterP.hp = Math.min(casterP.maxHp, casterP.hp + (mods.vampiric ? 4 : 2));
+      }
+      if (mods.mana_drain && casterP) {
+        casterP.mana = Math.min(casterP.maxMana, casterP.mana + 5);
+      }
+
+      const finalDmg = Math.max(4, Math.round(dmg * 0.55));
+      targetP.hp = Math.max(0, targetP.hp - finalDmg);
+      proxy.hp = targetP.hp;
+      targetP.hurtFlash = 0.2;
+      targetP.invulnTimer = 0.14;
+
+      const elColor = Runecaster.Spells.ELEMENTS[primary] ? Runecaster.Spells.ELEMENTS[primary].color : '#f43f5e';
+      this._addFloatingText(targetP.x + (Math.random() - 0.5) * 14, targetP.y - targetP.radius - 10, `-${finalDmg}`, elColor, finalDmg >= 45 ? 1.15 : 0.95);
+      this._spawnBurst(targetP.x, targetP.y, elColor, 7, 120);
+      Runecaster.Audio.playHurt();
+      this._checkPvpRoundEnd();
+    }
+
+    _checkPvpRoundEnd() {
+      if (!this.mp.active || this.mp.subMode !== 'pvp' || this.mp.roundResetTimer > 0) return;
+      const p1 = this._getPlayerById('p1');
+      const p2 = this._getPlayerById('p2');
+      if (!p1 || !p2) return;
+      if (p1.hp <= 0 || p2.hp <= 0) {
+        const winner = p1.hp <= 0 && p2.hp <= 0 ? null : (p2.hp <= 0 ? 'p1' : 'p2');
+        if (winner === 'p1') {
+          this.mp.scores.p1++;
+          this.mp.roundBanner = `ПОБЕДА ${p1.name.toUpperCase()}!`;
+        } else if (winner === 'p2') {
+          this.mp.scores.p2++;
+          this.mp.roundBanner = `ПОБЕДА ${p2.name.toUpperCase()}!`;
+        } else {
+          this.mp.roundBanner = 'НИЧЬЯ!';
+        }
+        this.mp.roundResetTimer = 2.6;
+        this._addFloatingText(this.width * 0.5, 160, this.mp.roundBanner, '#fde047', 1.4, -18);
+      }
+    }
+
+    _damageReactionTarget(target, amount, ownerId) {
+      if (!target || this._shouldIgnoreTarget(target, ownerId)) return;
+      if (target.isPlayerProxy) {
+        const targetP = this._getPlayerById(target.playerId);
+        if (!targetP || targetP.hp <= 0 || targetP.invulnTimer > 0) return;
+        const scaled = Math.max(4, Math.round(amount * 0.5));
+        targetP.hp = Math.max(0, targetP.hp - scaled);
+        target.hp = targetP.hp;
+        targetP.hurtFlash = 0.16;
+        this._addFloatingText(targetP.x, targetP.y - 26, `-${scaled}`, '#fb923c', 0.95);
+        this._checkPvpRoundEnd();
+        return;
+      }
+      target.hp -= amount;
+      target.hitFlash = 0.1;
+    }
+
     _applySpellHit(enemy, baseDamage, spell, srcX, srcY) {
       if (!enemy || enemy.hp <= 0) return;
+      const ownerId = (spell && spell._ownerId) || this._activeCasterId || null;
+      if (this._shouldIgnoreTarget(enemy, ownerId)) return;
+      if (enemy.isPlayerProxy) {
+        this._applyPvpSpellHit(enemy, baseDamage, spell, srcX, srcY);
+        return;
+      }
+
+      const casterP = ownerId ? this._getPlayerById(ownerId) : this.player;
 
       const mods = (spell && spell.modifiers) || {};
       const elList = spell && spell.elements && spell.elements.length ? spell.elements : [];
@@ -2089,7 +2628,7 @@
         const res = Runecaster.Spells.checkReaction(enemy.statuses, elList[i]);
         if (res) {
           res.consume.forEach((k) => { enemy.statuses[k] = 0; });
-          this._triggerReaction(res.reaction, enemy, dmg);
+          this._triggerReaction(res.reaction, enemy, dmg, ownerId);
           dmg = Math.round(dmg * (res.reaction.id === 'superconduct' ? 2.2 : res.reaction.id === 'void_detonation' ? 1.4 : 1.25));
           reacted = true;
           break;
@@ -2097,7 +2636,7 @@
       }
       if (!reacted && spell && spell.fusionReaction && (!enemy._fusionCd || enemy._fusionCd <= 0)) {
         enemy._fusionCd = 0.85;
-        this._triggerReaction(spell.fusionReaction, enemy, dmg);
+        this._triggerReaction(spell.fusionReaction, enemy, dmg, ownerId);
         dmg = Math.round(dmg * (spell.fusionReaction.id === 'superconduct' ? 1.6 : 1.25));
       }
 
@@ -2149,17 +2688,17 @@
       if (mods.fear) enemy.statuses.fear = Math.max(enemy.statuses.fear, 2.4 * stDur);
       if (mods.curse) enemy.statuses.curse = Math.max(enemy.statuses.curse, 4.5 * stDur);
 
-      if (mods.banish && !enemy.isBoss && !enemy.isDummy && this.player) {
-        const dx = enemy.x - this.player.x;
-        const dy = enemy.y - this.player.y;
+      if (mods.banish && !enemy.isBoss && !enemy.isDummy && casterP) {
+        const dx = enemy.x - casterP.x;
+        const dy = enemy.y - casterP.y;
         const d = Math.hypot(dx, dy) || 1;
         enemy.x = this._clampX(enemy.x + (dx / d) * 180);
         enemy.y = this._clampY(enemy.y + (dy / d) * 180);
       }
 
-      if (mods.pullToPlayer && this.player && !enemy.isDummy) {
-        const dx = this.player.x - enemy.x;
-        const dy = this.player.y - enemy.y;
+      if (mods.pullToPlayer && casterP && !enemy.isDummy) {
+        const dx = casterP.x - enemy.x;
+        const dy = casterP.y - enemy.y;
         const d = Math.hypot(dx, dy) || 1;
         enemy.vx += (dx / d) * 480;
         enemy.vy += (dy / d) * 480;
@@ -2174,7 +2713,7 @@
       if (mods.pull && !enemy.isDummy) {
         for (let j = 0; j < this.enemies.length; j++) {
           const other = this.enemies[j];
-          if (other.id === enemy.id || other.isDummy) continue;
+          if (other.id === enemy.id || other.isDummy || other.isPlayerProxy) continue;
           const dx = enemy.x - other.x;
           const dy = enemy.y - other.y;
           const d = Math.hypot(dx, dy);
@@ -2184,12 +2723,12 @@
           }
         }
       }
-      if ((mods.vampiric || elList.includes('light')) && this.player) {
+      if ((mods.vampiric || elList.includes('light')) && casterP) {
         const heal = mods.vampiric ? Math.max(2, Math.round(dmg * 0.08)) : 1;
-        this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+        casterP.hp = Math.min(casterP.maxHp, casterP.hp + heal);
       }
-      if (mods.mana_drain && this.player) {
-        this.player.mana = Math.min(this.player.maxMana, this.player.mana + 5);
+      if (mods.mana_drain && casterP) {
+        casterP.mana = Math.min(casterP.maxMana, casterP.mana + 5);
       }
 
       enemy.hp -= dmg;
@@ -2204,66 +2743,70 @@
       }
     }
 
-    _triggerReaction(reaction, enemy, baseDmg) {
+    _triggerReaction(reaction, enemy, baseDmg, ownerId = null) {
       Runecaster.Audio.playReaction(reaction.id);
 
       const rDmg = Math.round(Math.max(28, baseDmg * 0.8));
       const rRad = 125;
+      const casterP = ownerId ? this._getPlayerById(ownerId) : this.player;
 
       this._addFloatingText(enemy.x, enemy.y - enemy.radius - 26, reaction.name, reaction.accent, 1.2, -52);
       this.waves.push({ x: enemy.x, y: enemy.y, radius: 10, maxRadius: rRad, color: reaction.accent, life: 0.3, maxLife: 0.3 });
       this._spawnBurst(enemy.x, enemy.y, reaction.accent, 18, 210);
 
+      const mkShard = (x, y, vx, vy, damage, element, color, life) => {
+        const sh = Runecaster.Entities.createProjectile({
+          x, y, vx, vy, radius: 6, damage, element, color, life, isShard: true, hitIds: new Set([enemy.id]),
+        });
+        sh.ownerId = ownerId || 'p1';
+        return sh;
+      };
+
       if (reaction.id === 'thermo' || reaction.id === 'acid_blast' || reaction.id === 'magma_quake') {
         if (reaction.id === 'magma_quake') enemy.statuses.stun = Math.max(enemy.statuses.stun, 1.5);
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
           if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
-            other.hp -= rDmg;
-            other.hitFlash = 0.1;
+            this._damageReactionTarget(other, rDmg, ownerId);
             if (reaction.id === 'acid_blast') other.armored = false;
             if (reaction.id === 'magma_quake') other.statuses.stun = Math.max(other.statuses.stun, 1.0);
           }
         }
       } else if (reaction.id === 'deep_freeze') {
         enemy.statuses.freeze = Math.max(enemy.statuses.freeze, 3.0);
-        enemy.hp -= Math.round(rDmg * 0.6);
+        this._damageReactionTarget(enemy, Math.round(rDmg * 0.6), ownerId);
       } else if (reaction.id === 'electroshock') {
-        const wetFoes = this.enemies.filter((e) => e.id === enemy.id || e.statuses.wet > 0 || Math.hypot(e.x - enemy.x, e.y - enemy.y) < rRad);
+        const wetFoes = this.enemies.filter((e) => !this._shouldIgnoreTarget(e, ownerId) && (e.id === enemy.id || e.statuses.wet > 0 || Math.hypot(e.x - enemy.x, e.y - enemy.y) < rRad));
         const pts = [];
         for (let i = 0; i < wetFoes.length; i++) {
           const target = wetFoes[i];
           pts.push({ x: target.x, y: target.y });
-          target.hp -= rDmg;
-          target.hitFlash = 0.1;
+          this._damageReactionTarget(target, rDmg, ownerId);
         }
         if (pts.length > 1) this.lightnings.push({ points: pts, color: '#38bdf8', life: 0.3, maxLife: 0.3 });
       } else if (reaction.id === 'fire_tornado') {
-        this.zones.push(
-          Runecaster.Entities.createZone({
-            x: enemy.x, y: enemy.y, radius: 130, damage: Math.round(rDmg * 0.4), element: 'fire', elementsPresent: ['fire', 'wind'],
-            color: '#fb7185', duration: 2.6, tickRate: 0.35, pullStrength: 160,
-          })
-        );
+        const z = Runecaster.Entities.createZone({
+          x: enemy.x, y: enemy.y, radius: 130, damage: Math.round(rDmg * 0.4), element: 'fire', elementsPresent: ['fire', 'wind'],
+          color: '#fb7185', duration: 2.6, tickRate: 0.35, pullStrength: 160,
+        });
+        z.ownerId = ownerId || 'p1';
+        this.zones.push(z);
       } else if (reaction.id === 'superconduct') {
         for (let s = 0; s < 4; s++) {
           const ang = (s / 4) * Math.PI * 2 + Math.random() * 0.5;
-          this.projectiles.push(
-            Runecaster.Entities.createProjectile({
-              x: enemy.x, y: enemy.y, vx: Math.cos(ang) * 520, vy: Math.sin(ang) * 520,
-              radius: 6, damage: Math.round(rDmg * 0.55), element: 'ice', color: '#bae6fd', life: 0.65, isShard: true,
-            })
-          );
+          this.projectiles.push(mkShard(enemy.x, enemy.y, Math.cos(ang) * 520, Math.sin(ang) * 520, Math.round(rDmg * 0.55), 'ice', '#bae6fd', 0.65));
         }
       } else if (reaction.id === 'overload') {
         this.addShake(5, 0.14);
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
           const dx = other.x - enemy.x;
           const dy = other.y - enemy.y;
           const d = Math.hypot(dx, dy);
           if (d <= rRad) {
-            if (other.id !== enemy.id) other.hp -= rDmg;
+            if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
             const nx = d > 1 ? dx / d : 1;
             const ny = d > 1 ? dy / d : 0;
             other.vx += nx * 320;
@@ -2273,15 +2816,131 @@
       } else if (reaction.id === 'void_detonation') {
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
-          if (other.isDummy) continue;
+          if (other.isDummy || this._shouldIgnoreTarget(other, ownerId)) continue;
           const dx = enemy.x - other.x;
           const dy = enemy.y - other.y;
           const d = Math.hypot(dx, dy);
           if (d > 5 && d <= rRad * 1.35) {
             other.vx += (dx / d) * 290;
             other.vy += (dy / d) * 290;
-            if (other.id !== enemy.id) other.hp -= Math.round(rDmg * 0.65);
+            if (other.id !== enemy.id) this._damageReactionTarget(other, Math.round(rDmg * 0.65), ownerId);
           }
+        }
+      } else if (reaction.id === 'steam_blast') {
+        enemy.statuses.chill = Math.max(enemy.statuses.chill, 2.0);
+        enemy.statuses.burn = Math.max(enemy.statuses.burn, 2.0);
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          const dx = other.x - enemy.x;
+          const dy = other.y - enemy.y;
+          const d = Math.hypot(dx, dy);
+          if (d <= rRad) {
+            if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
+            other.statuses.chill = Math.max(other.statuses.chill, 1.5);
+            const nx = d > 1 ? dx / d : 1;
+            const ny = d > 1 ? dy / d : 0;
+            other.vx += nx * 240;
+            other.vy += ny * 240;
+          }
+        }
+      } else if (reaction.id === 'eclipse') {
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          const d = Math.hypot(enemy.x - other.x, enemy.y - other.y);
+          if (d <= rRad * 1.4) {
+            if (!other.isDummy && d > 5) {
+              other.vx += ((enemy.x - other.x) / d) * 260;
+              other.vy += ((enemy.y - other.y) / d) * 260;
+            }
+            if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
+          }
+        }
+        if (casterP) {
+          casterP.hp = Math.min(casterP.maxHp, casterP.hp + 8);
+          this._addFloatingText(casterP.x, casterP.y - 32, '+8 HP', '#e879f9', 0.92);
+        }
+      } else if (reaction.id === 'blizzard') {
+        enemy.statuses.freeze = Math.max(enemy.statuses.freeze, 1.6);
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
+            other.statuses.chill = Math.max(other.statuses.chill, 2.5);
+          }
+        }
+        for (let s = 0; s < 5; s++) {
+          const ang = (s / 5) * Math.PI * 2 + Math.random() * 0.4;
+          this.projectiles.push(mkShard(enemy.x, enemy.y, Math.cos(ang) * 500, Math.sin(ang) * 500, Math.round(rDmg * 0.5), 'ice', '#7dd3fc', 0.65));
+        }
+      } else if (reaction.id === 'thunderclap') {
+        enemy.statuses.stun = Math.max(enemy.statuses.stun, 1.4);
+        const pts = [{ x: enemy.x, y: enemy.y }];
+        let hits = 0;
+        for (let i = 0; i < this.enemies.length && hits < 4; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad * 1.8) {
+            other.statuses.stun = Math.max(other.statuses.stun, 0.9);
+            this._damageReactionTarget(other, Math.round(rDmg * 0.85), ownerId);
+            pts.push({ x: other.x, y: other.y });
+            hits++;
+          }
+        }
+        if (pts.length > 1) this.lightnings.push({ points: pts, color: '#fde047', life: 0.3, maxLife: 0.3 });
+      } else if (reaction.id === 'spore_burst') {
+        enemy.statuses.root = Math.max(enemy.statuses.root, 2.0);
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
+            other.statuses.root = Math.max(other.statuses.root, 2.0);
+            other.statuses.poison = Math.max(other.statuses.poison, 3.0);
+          }
+        }
+        for (let s = 0; s < 5; s++) {
+          const ang = (s / 5) * Math.PI * 2 + Math.random() * 0.4;
+          this.projectiles.push(mkShard(enemy.x, enemy.y, Math.cos(ang) * 480, Math.sin(ang) * 480, Math.round(rDmg * 0.45), 'poison', '#86efac', 0.65));
+        }
+      } else if (reaction.id === 'necrosis') {
+        enemy.armored = false;
+        const missing = Math.max(0, (enemy.maxHp || 0) - enemy.hp);
+        const execBonus = Math.min(260, rDmg + Math.round(missing * 0.12));
+        this._damageReactionTarget(enemy, execBonus, ownerId);
+        if (casterP) casterP.hp = Math.min(casterP.maxHp, casterP.hp + 6);
+      } else if (reaction.id === 'solar_flare') {
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
+            if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
+            other.statuses.burn = Math.max(other.statuses.burn, 2.5);
+          }
+        }
+        if (casterP) casterP.hp = Math.min(casterP.maxHp, casterP.hp + 10);
+      } else if (reaction.id === 'chrono_rift') {
+        enemy.statuses.freeze = Math.max(enemy.statuses.freeze, 2.0);
+        this._damageReactionTarget(enemy, rDmg, ownerId);
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
+            other.statuses.freeze = Math.max(other.statuses.freeze, 2.0);
+            this._damageReactionTarget(other, Math.round(rDmg * 0.75), ownerId);
+          }
+        }
+      } else if (reaction.id === 'holy_tide') {
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (this._shouldIgnoreTarget(other, ownerId)) continue;
+          if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
+            this._damageReactionTarget(other, Math.round(rDmg * 0.75), ownerId);
+          }
+        }
+        if (casterP) {
+          casterP.hp = Math.min(casterP.maxHp, casterP.hp + 10);
+          casterP.mana = Math.min(casterP.maxMana, casterP.mana + 12);
         }
       }
     }
@@ -2291,10 +2950,60 @@
       this.time += dt;
 
       if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+
+      if (this.mp.active && this.mp.role === 'guest') {
+        this._updateVisualEffects(dt);
+        if (this.player && this.pointer) {
+          this.player.aimAngle = Math.atan2(this.pointer.y - this.player.y, this.pointer.x - this.player.x);
+        }
+        for (let i = 0; i < this.players.length; i++) {
+          const pl = this.players[i];
+          if (pl.netTargetX !== undefined) {
+            pl.x += (pl.netTargetX - pl.x) * Math.min(1, dt * 18);
+            pl.y += (pl.netTargetY - pl.y) * Math.min(1, dt * 18);
+          }
+        }
+        if (this.state === 'playing' && this.player) {
+          this.mp.inputAccum += dt;
+          if (this.mp.inputAccum >= 0.033) {
+            this.mp.inputAccum = 0;
+            if (Runecaster.Net && Runecaster.Net.send) {
+              Runecaster.Net.send({
+                type: 'input',
+                moveKeys: { ...this.moveKeys },
+                pointer: {
+                  x: Math.round(this.pointer.x),
+                  y: Math.round(this.pointer.y),
+                  rmbDown: Boolean(this.pointer.rmbDown),
+                },
+                isTyping: Boolean(this.isTyping),
+                activeSlot: this.player.activeSlot || 0,
+              });
+            }
+          }
+        }
+        return;
+      }
+
       if (this.state !== 'playing' || !this.player) return;
       if (this.hitstop > 0) { this.hitstop -= dt; return; }
 
-      const simDt = this.isTyping ? dt * this.player.typingSlowScale : dt;
+      if (this.mp.active && this.mp.role === 'host') {
+        const p1 = this._getPlayerById('p1');
+        if (p1) {
+          p1.moveKeys = this.moveKeys;
+          p1.pointer = this.pointer;
+          p1.isTyping = this.isTyping;
+        }
+        if (this.mp.subMode === 'pvp' && this.mp.roundResetTimer > 0) {
+          this.mp.roundResetTimer = Math.max(0, this.mp.roundResetTimer - dt);
+          if (this.mp.roundResetTimer <= 0) {
+            this._resetPvpRound();
+          }
+        }
+      }
+
+      const simDt = (this.mp.active || !this.isTyping) ? dt : dt * this.player.typingSlowScale;
 
       this._updatePlayerAndSlots(dt, simDt);
       this._updatePendingEffects(simDt);
@@ -2306,14 +3015,67 @@
       this._updateManaOrbs(simDt);
       this._updateVisualEffects(dt);
 
-      if (this.mode === 'arena') {
+      if (this.mode === 'arena' || (this.mp.active && this.mp.subMode === 'coop')) {
         this._updateWaveDirector(simDt);
+      }
+
+      if (this.mp.active && this.mp.role === 'host') {
+        this.mp.syncAccum += dt;
+        if (this.mp.syncAccum >= 0.04) {
+          this.mp.syncAccum = 0;
+          if (Runecaster.Net && Runecaster.Net.send) {
+            Runecaster.Net.send(this.serializeState());
+          }
+        }
       }
     }
 
-    _updatePlayerAndSlots(dt, simDt) {
-      const p = this.player;
+    _resetPvpRound() {
+      const cy = (this.height - this.playBottomMargin) * 0.5 + 15;
+      const p1 = this._getPlayerById('p1');
+      const p2 = this._getPlayerById('p2');
+      this.projectiles = [];
+      this.zones = [];
+      this.turrets = [];
+      this.walls = [];
+      this.mines = [];
+      this.minions = [];
+      this.slashes = [];
+      this.waves = [];
+      this.beams = [];
+      this.lightnings = [];
+      this.pendingMeteors = [];
+      this.pendingEchoes = [];
+      this.mp.roundBanner = '';
 
+      const resetOne = (pl, x, aim) => {
+        if (!pl) return;
+        pl.x = x; pl.y = cy;
+        pl.targetX = x; pl.targetY = cy; pl.hasMoveTarget = false;
+        pl.hp = pl.maxHp; pl.mana = pl.maxMana;
+        pl.downed = false; pl.invulnTimer = 0.8; pl.hasteTimer = 0;
+        pl.shieldTimer = 0; pl.shieldCharges = 0;
+        pl.selfBurn = 0; pl.selfPoison = 0; pl.selfFreeze = 0; pl.selfSlow = 0; pl.selfStun = 0;
+        pl.knockVx = 0; pl.knockVy = 0; pl.aimAngle = aim;
+      };
+      resetOne(p1, 320, 0);
+      resetOne(p2, 960, Math.PI);
+      if (p1 && p2) {
+        this.enemies = [this._createPvpProxy(p1), this._createPvpProxy(p2)];
+      }
+      this._addFloatingText(this.width * 0.5, cy - 80, 'НОВЫЙ РАУНД!', '#fde047', 1.3, -24);
+    }
+
+    _updatePlayerAndSlots(dt, simDt) {
+      const list = (this.mp.active && this.players.length > 0) ? this.players : [this.player];
+      for (let idx = 0; idx < list.length; idx++) {
+        const p = list[idx];
+        if (!p) continue;
+        this._updateSinglePlayer(p, dt, simDt);
+      }
+    }
+
+    _updateSinglePlayer(p, dt, simDt) {
       for (let i = 0; i < p.slots.length; i++) {
         const s = p.slots[i];
         if (s.cooldown > 0) s.cooldown = Math.max(0, s.cooldown - dt);
@@ -2322,13 +3084,16 @@
           if (s.brewProgress >= s.brewTime) {
             s.brewProgress = s.brewTime;
             s.status = 'ready';
-            Runecaster.Audio.playBrewReady();
+            if (p === this.player) Runecaster.Audio.playBrewReady();
             this._addFloatingText(p.x, p.y - 36, `ГОТОВО [${i + 1}]: ${s.spell.displayName}`, s.spell.color, 1.0);
           }
         }
       }
 
+      if (p.downed || p.hp <= 0) return;
+
       if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+      if (p.hasteTimer > 0) p.hasteTimer = Math.max(0, p.hasteTimer - dt);
       if (p.shieldTimer > 0) p.shieldTimer = Math.max(0, p.shieldTimer - simDt);
       if (p.hurtFlash > 0) p.hurtFlash = Math.max(0, p.hurtFlash - dt);
       if (p.selfFreeze > 0) p.selfFreeze = Math.max(0, p.selfFreeze - dt);
@@ -2346,7 +3111,7 @@
         if (Math.random() < 0.35) this._spawnBurst(p.x, p.y, '#4ade80', 1, 60);
       }
       if (p.hp <= 0) {
-        this._checkPlayerDeath();
+        this._checkPlayerDeath(p);
         return;
       }
 
@@ -2359,25 +3124,27 @@
       }
 
       p.mana = Math.min(p.maxMana, p.mana + p.manaRegen * dt);
-      p.aimAngle = Math.atan2(this.pointer.y - p.y, this.pointer.x - p.x);
+      const ptr = (this.mp.active && p.pointer) ? p.pointer : this.pointer;
+      const mKeys = (this.mp.active && p.moveKeys) ? p.moveKeys : this.moveKeys;
+      p.aimAngle = Math.atan2(ptr.y - p.y, ptr.x - p.x);
 
       if (p.selfFreeze > 0 || p.selfStun > 0) {
         p.hasMoveTarget = false;
         return;
       }
 
-      const moveSpeed = p.selfSlow > 0 ? p.speed * 0.45 : p.speed;
-      const mx = (this.moveKeys.right ? 1 : 0) - (this.moveKeys.left ? 1 : 0);
-      const my = (this.moveKeys.down ? 1 : 0) - (this.moveKeys.up ? 1 : 0);
+      const moveSpeed = (p.selfSlow > 0 ? p.speed * 0.45 : p.speed) * (p.hasteTimer > 0 ? 1.42 : 1.0);
+      const mx = (mKeys.right ? 1 : 0) - (mKeys.left ? 1 : 0);
+      const my = (mKeys.down ? 1 : 0) - (mKeys.up ? 1 : 0);
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my);
         p.x = this._clampX(p.x + (mx / len) * moveSpeed * dt);
         p.y = this._clampY(p.y + (my / len) * moveSpeed * dt);
         p.hasMoveTarget = false;
       } else {
-        if (this.pointer.rmbDown) {
-          p.targetX = this._clampX(this.pointer.x);
-          p.targetY = this._clampY(this.pointer.y);
+        if (ptr.rmbDown) {
+          p.targetX = this._clampX(ptr.x);
+          p.targetY = this._clampY(ptr.y);
           p.hasMoveTarget = true;
         }
         if (p.hasMoveTarget) {
@@ -2396,16 +3163,18 @@
     }
 
     _updatePendingEffects(dt) {
-      const p = this.player;
       for (let i = this.pendingEchoes.length - 1; i >= 0; i--) {
         const pe = this.pendingEchoes[i];
         pe.delay -= dt;
         if (pe.delay <= 0) {
           this.pendingEchoes.splice(i, 1);
-          const ox = p && pe.playSound ? p.x : pe.ox;
-          const oy = p && pe.playSound ? p.y : pe.oy;
-          if (pe.playSound) Runecaster.Audio.playCast(pe.spell);
-          this._executeStep(pe.spell, ox, oy, pe.tx, pe.ty, pe.mult, Boolean(pe.isEcho || !pe.playSound), pe.hookDepth || 0);
+          const caster = pe.casterId ? this._getPlayerById(pe.casterId) : this.player;
+          this._withCaster(caster, () => {
+            const ox = caster && pe.playSound ? caster.x : pe.ox;
+            const oy = caster && pe.playSound ? caster.y : pe.oy;
+            if (pe.playSound) Runecaster.Audio.playCast(pe.spell);
+            this._executeStep(pe.spell, ox, oy, pe.tx, pe.ty, pe.mult, Boolean(pe.isEcho || !pe.playSound), pe.hookDepth || 0);
+          });
         }
       }
 
@@ -2414,6 +3183,7 @@
         m.delay -= dt;
         if (m.delay <= 0) {
           this.pendingMeteors.splice(i, 1);
+          if (m.spell && m.ownerId) m.spell._ownerId = m.ownerId;
           this.addShake(9, 0.22);
           this.hitstop = 0.03;
           if (this.craters.length >= 18) this.craters.shift();
@@ -2424,23 +3194,25 @@
           this._fireEntityHooks(m, 'hit', m.x, m.y, m.x, m.y);
           this._fireEntityHooks(m, 'expire', m.x, m.y, m.x, m.y);
           if (m.spell.modifiers.split) {
-            this._emitShards(m.x, m.y, 5, Math.round(m.damage * 0.4), m.spell, null);
+            this._emitShards(m.x, m.y, 5, Math.round(m.damage * 0.4), m.spell, null, m.ownerId);
           }
           if (m.spell.modifiers.leaveZone) {
-            this.zones.push(
-              Runecaster.Entities.createZone({
-                x: m.x, y: m.y, radius: Math.round(m.radius * 0.85), damage: Math.max(12, Math.round(m.damage * 0.28)),
-                element: m.spell.primaryElement, elementsPresent: m.spell.elements, color: m.color,
-                duration: 3.2, tickRate: 0.36, pullStrength: m.spell.modifiers.pull ? 180 : 0, spellRef: m.spell,
-              })
-            );
+            const z = Runecaster.Entities.createZone({
+              x: m.x, y: m.y, radius: Math.round(m.radius * 0.85), damage: Math.max(12, Math.round(m.damage * 0.28)),
+              element: m.spell.primaryElement, elementsPresent: m.spell.elements, color: m.color,
+              duration: 3.2, tickRate: 0.36, pullStrength: m.spell.modifiers.pull ? 180 : 0, spellRef: m.spell,
+            });
+            z.ownerId = m.ownerId || 'p1';
+            this.zones.push(z);
           }
           if (m.spell.modifiers.chain && this.enemies.length > 0) {
             let nearest = null;
             let bestD = m.radius + 80;
             for (let k = 0; k < this.enemies.length; k++) {
-              const d = Math.hypot(this.enemies[k].x - m.x, this.enemies[k].y - m.y);
-              if (d < bestD) { bestD = d; nearest = this.enemies[k]; }
+              const en = this.enemies[k];
+              if (this._shouldIgnoreTarget(en, m.ownerId)) continue;
+              const d = Math.hypot(en.x - m.x, en.y - m.y);
+              if (d < bestD) { bestD = d; nearest = en; }
             }
             if (nearest) this._chainFromEnemy(nearest, 3, Math.round(m.damage * 0.55), m.spell, m.color);
           }
@@ -2452,55 +3224,86 @@
     _updateZones(dt) {
       for (let i = this.zones.length - 1; i >= 0; i--) {
         const z = this.zones[i];
+        const zOwner = z.ownerId || (z.spellRef && z.spellRef._ownerId) || null;
+        if (z.spellRef && zOwner) z.spellRef._ownerId = zOwner;
         z.life -= dt;
         z.phase += dt * 3.0;
         z.tickTimer -= dt;
-        if (z.followPlayer && this.player) {
-          z.x = this.player.x;
-          z.y = this.player.y;
+        if (z.followPlayer) {
+          const fp = zOwner ? this._getPlayerById(zOwner) : this.player;
+          if (fp) { z.x = fp.x; z.y = fp.y; }
         }
 
         if (z.pullStrength > 0) {
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
-            if (en.isDummy) continue;
+            if (en.isDummy || this._shouldIgnoreTarget(en, zOwner)) continue;
             const dx = z.x - en.x;
             const dy = z.y - en.y;
             const d = Math.hypot(dx, dy);
             if (d > 6 && (z.isGlobal || d <= z.radius * 1.18)) {
               const pull = z.pullStrength * (en.isBoss ? 0.35 : 1) * dt;
-              en.x += (dx / d) * pull;
-              en.y += (dy / d) * pull;
+              if (en.isPlayerProxy) {
+                const tp = this._getPlayerById(en.playerId);
+                if (tp) { tp.x = this._clampX(tp.x + (dx / d) * pull); tp.y = this._clampY(tp.y + (dy / d) * pull); }
+              } else {
+                en.x += (dx / d) * pull;
+                en.y += (dy / d) * pull;
+              }
             }
           }
         }
         if (z.pushStrength > 0) {
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
-            if (en.isDummy) continue;
+            if (en.isDummy || this._shouldIgnoreTarget(en, zOwner)) continue;
             const dx = en.x - z.x;
             const dy = en.y - z.y;
             const d = Math.hypot(dx, dy) || 1;
             if (z.isGlobal || d <= z.radius * 1.18) {
               const push = z.pushStrength * (en.isBoss ? 0.35 : 1) * dt;
-              en.x = this._clampX(en.x + (dx / d) * push);
-              en.y = this._clampY(en.y + (dy / d) * push);
+              if (en.isPlayerProxy) {
+                const tp = this._getPlayerById(en.playerId);
+                if (tp) { tp.x = this._clampX(tp.x + (dx / d) * push); tp.y = this._clampY(tp.y + (dy / d) * push); }
+              } else {
+                en.x = this._clampX(en.x + (dx / d) * push);
+                en.y = this._clampY(en.y + (dy / d) * push);
+              }
             }
           }
         }
 
         if (z.tickTimer <= 0) {
           z.tickTimer = z.tickRate;
+          z._tickCount = (z._tickCount || 0) + 1;
+          const hitInTick = [];
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
+            if (this._shouldIgnoreTarget(en, zOwner)) continue;
             if (z.isGlobal || Math.hypot(en.x - z.x, en.y - z.y) <= z.radius + en.radius * 0.5) {
+              hitInTick.push(en);
               this._applySpellHit(en, z.damage, z.spellRef, z.x, z.y);
+            }
+          }
+          const zMods = z.spellRef && z.spellRef.modifiers;
+          if (zMods) {
+            if (zMods.chain && hitInTick.length > 0) {
+              this._chainFromEnemy(hitInTick[0], 3, Math.round(z.damage * 0.8), z.spellRef, z.color);
+            }
+            if (zMods.split && z._tickCount % 2 === 1) {
+              const centerIds = hitInTick.filter((e) => Math.hypot(e.x - z.x, e.y - z.y) <= e.radius + 14).map((e) => e.id);
+              this._emitShards(z.x, z.y, 4, Math.round(z.damage * 0.75), z.spellRef, centerIds, zOwner);
             }
           }
         }
 
         this._tickEntityHooks(z, dt, z.x, z.y);
         if (z.life <= 0) {
+          if (z.spellRef && z.spellRef.modifiers && z.spellRef.modifiers.explosive) {
+            this.waves.push({ x: z.x, y: z.y, radius: 12, maxRadius: z.radius * 1.1, color: z.color, life: 0.34, maxLife: 0.34 });
+            this._spawnBurst(z.x, z.y, z.color, 20, 210);
+            this._areaSpellHit(z.x, z.y, z.radius * 1.1, Math.round(z.damage * 1.6), z.spellRef);
+          }
           this._fireEntityHooks(z, 'expire', z.x, z.y, z.x, z.y);
           this.zones.splice(i, 1);
         }
@@ -2510,15 +3313,16 @@
     _updateWallsAndMines(dt) {
       for (let i = this.walls.length - 1; i >= 0; i--) {
         const w = this.walls[i];
+        const wOwner = w.ownerId || (w.spellRef && w.spellRef._ownerId) || null;
+        if (w.spellRef && wOwner) w.spellRef._ownerId = wOwner;
         w.life -= dt;
         w.tickTimer -= dt;
         const dx = w.x2 - w.x1;
         const dy = w.y2 - w.y1;
         const lenSq = dx * dx + dy * dy || 1;
 
-        // Block enemy projectiles
         this.projectiles = this.projectiles.filter((pr) => {
-          if (!pr.fromEnemy) return true;
+          if (!pr.fromEnemy && !(wOwner && pr.ownerId && pr.ownerId !== wOwner)) return true;
           const t = Math.max(0, Math.min(1, ((pr.x - w.x1) * dx + (pr.y - w.y1) * dy) / lenSq));
           const px = w.x1 + t * dx;
           const py = w.y1 + t * dy;
@@ -2527,7 +3331,7 @@
 
         for (let j = 0; j < this.enemies.length; j++) {
           const en = this.enemies[j];
-          if (en.isDummy) continue;
+          if (en.isDummy || this._shouldIgnoreTarget(en, wOwner)) continue;
           const t = Math.max(0, Math.min(1, ((en.x - w.x1) * dx + (en.y - w.y1) * dy) / lenSq));
           const px = w.x1 + t * dx;
           const py = w.y1 + t * dy;
@@ -2535,8 +3339,16 @@
           if (dist < w.thickness + en.radius) {
             const nx = dist > 0.1 ? (en.x - px) / dist : 0;
             const ny = dist > 0.1 ? (en.y - py) / dist : 1;
-            en.x += nx * (w.thickness + en.radius - dist);
-            en.y += ny * (w.thickness + en.radius - dist);
+            if (en.isPlayerProxy) {
+              const tp = this._getPlayerById(en.playerId);
+              if (tp) {
+                tp.x = this._clampX(tp.x + nx * (w.thickness + en.radius - dist));
+                tp.y = this._clampY(tp.y + ny * (w.thickness + en.radius - dist));
+              }
+            } else {
+              en.x += nx * (w.thickness + en.radius - dist);
+              en.y += ny * (w.thickness + en.radius - dist);
+            }
             if (w.tickTimer <= 0) {
               this._applySpellHit(en, w.damage, w.spellRef, px, py);
             }
@@ -2548,6 +3360,8 @@
 
       for (let i = this.mines.length - 1; i >= 0; i--) {
         const m = this.mines[i];
+        const mOwner = m.ownerId || (m.spellRef && m.spellRef._ownerId) || null;
+        if (m.spellRef && mOwner) m.spellRef._ownerId = mOwner;
         m.life -= dt;
         if (m.armTimer > 0) {
           m.armTimer -= dt;
@@ -2558,6 +3372,7 @@
         if (!triggered) {
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
+            if (this._shouldIgnoreTarget(en, mOwner)) continue;
             if (Math.hypot(en.x - m.x, en.y - m.y) <= m.triggerRadius + en.radius) {
               triggered = true;
               triggerEnemyId = en.id;
@@ -2573,14 +3388,16 @@
           this._spawnBurst(m.x, m.y, m.color, 20, 210);
           this._areaSpellHit(m.x, m.y, m.blastRadius, m.damage, m.spellRef);
           if (m.spellRef && m.spellRef.modifiers && m.spellRef.modifiers.split) {
-            this._emitShards(m.x, m.y, 5, Math.round(m.damage * 0.4), m.spellRef, triggerEnemyId);
+            this._emitShards(m.x, m.y, 5, Math.round(m.damage * 0.4), m.spellRef, triggerEnemyId, mOwner);
           }
           if (m.spellRef && m.spellRef.modifiers && m.spellRef.modifiers.chain && this.enemies.length > 0) {
             let nearest = null;
             let bestD = m.blastRadius + 60;
             for (let k = 0; k < this.enemies.length; k++) {
-              const d = Math.hypot(this.enemies[k].x - m.x, this.enemies[k].y - m.y);
-              if (d < bestD) { bestD = d; nearest = this.enemies[k]; }
+              const en = this.enemies[k];
+              if (this._shouldIgnoreTarget(en, mOwner)) continue;
+              const d = Math.hypot(en.x - m.x, en.y - m.y);
+              if (d < bestD) { bestD = d; nearest = en; }
             }
             if (nearest) this._chainFromEnemy(nearest, 3, Math.round(m.damage * 0.55), m.spellRef, m.color);
           }
@@ -2596,20 +3413,23 @@
     _updateTurretsAndMinions(dt) {
       for (let i = this.turrets.length - 1; i >= 0; i--) {
         const t = this.turrets[i];
+        const tOwner = t.ownerId || (t.spellRef && t.spellRef._ownerId) || null;
+        if (t.spellRef && tOwner) t.spellRef._ownerId = tOwner;
         t.life -= dt;
         t.fireTimer -= dt;
         if (t.fireTimer <= 0) {
           const isGlobalTurret = Boolean(t.modifiers && t.modifiers.global);
+          const validTargets = this.enemies.filter((en) => en.hp > 0 && !this._shouldIgnoreTarget(en, tOwner));
           let target = null;
-          if (isGlobalTurret && this.enemies.length > 0) {
+          if (isGlobalTurret && validTargets.length > 0) {
             const slot = t.slotIndex || 0;
             const shot = t._shotIdx || 0;
-            target = this.enemies[(shot * 6 + slot) % this.enemies.length];
+            target = validTargets[(shot * 6 + slot) % validTargets.length];
             t._shotIdx = shot + 1;
           } else {
             let bestD = 480;
-            for (let j = 0; j < this.enemies.length; j++) {
-              const en = this.enemies[j];
+            for (let j = 0; j < validTargets.length; j++) {
+              const en = validTargets[j];
               const d = Math.hypot(en.x - t.x, en.y - t.y);
               if (d < bestD) { bestD = d; target = en; }
             }
@@ -2618,30 +3438,30 @@
             t.fireTimer = t.fireCd;
             const a = Math.atan2(target.y - t.y, target.x - t.x);
             t.angle = a;
-            this.projectiles.push(
-              Runecaster.Entities.createProjectile({
-                x: t.x + Math.cos(a) * 14,
-                y: t.y + Math.sin(a) * 14,
-                vx: Math.cos(a) * 580,
-                vy: Math.sin(a) * 580,
-                radius: (t.modifiers.giant || t.modifiers.colossal) ? 10 : 7,
-                damage: t.damage,
-                element: t.element,
-                elementsPresent: t.elementsPresent,
-                color: t.color,
-                homing: Boolean(t.modifiers.homing || isGlobalTurret),
-                globalHoming: isGlobalTurret,
-                targetId: isGlobalTurret ? target.id : null,
-                explosive: Boolean(t.modifiers.explosive),
-                splashRadius: t.modifiers.explosive ? 75 : 0,
-                split: Boolean(t.modifiers.split),
-                chainJumps: t.modifiers.chain ? 3 : 0,
-                pierce: t.modifiers.pierce ? 2 : 0,
-                ricochet: t.modifiers.ricochet ? 2 : 0,
-                spellRef: t.spellRef,
-                life: isGlobalTurret ? 2.6 : 1.4,
-              })
-            );
+            const tp = Runecaster.Entities.createProjectile({
+              x: t.x + Math.cos(a) * 14,
+              y: t.y + Math.sin(a) * 14,
+              vx: Math.cos(a) * 580,
+              vy: Math.sin(a) * 580,
+              radius: (t.modifiers.giant || t.modifiers.colossal) ? 10 : 7,
+              damage: t.damage,
+              element: t.element,
+              elementsPresent: t.elementsPresent,
+              color: t.color,
+              homing: Boolean(t.modifiers.homing || isGlobalTurret),
+              globalHoming: isGlobalTurret,
+              targetId: isGlobalTurret ? target.id : null,
+              explosive: Boolean(t.modifiers.explosive),
+              splashRadius: t.modifiers.explosive ? 75 : 0,
+              split: Boolean(t.modifiers.split),
+              chainJumps: t.modifiers.chain ? 3 : 0,
+              pierce: t.modifiers.pierce ? 2 : 0,
+              ricochet: t.modifiers.ricochet ? 2 : 0,
+              spellRef: t.spellRef,
+              life: isGlobalTurret ? 2.6 : 1.4,
+            });
+            tp.ownerId = tOwner || 'p1';
+            this.projectiles.push(tp);
           } else {
             t.fireTimer = 0.15;
           }
@@ -2655,6 +3475,8 @@
 
       for (let i = this.minions.length - 1; i >= 0; i--) {
         const m = this.minions[i];
+        const mOwner = m.ownerId || (m.spellRef && m.spellRef._ownerId) || null;
+        if (m.spellRef && mOwner) m.spellRef._ownerId = mOwner;
         m.life -= dt;
         m.attackTimer -= dt;
         if (m.frozenTimer > 0) m.frozenTimer = Math.max(0, m.frozenTimer - dt);
@@ -2664,6 +3486,7 @@
           let bestD = (m.spellRef && m.spellRef.modifiers && m.spellRef.modifiers.global) ? Infinity : 620;
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
+            if (en.hp <= 0 || this._shouldIgnoreTarget(en, mOwner)) continue;
             const d = Math.hypot(en.x - m.x, en.y - m.y);
             if (d < bestD) { bestD = d; target = en; }
           }
@@ -2781,6 +3604,25 @@
           pr.y += pr.vy * dt;
           pr.life -= dt;
 
+          if (!pr.fromEnemy && !pr.isShard && pr.spellRef && pr.spellRef.modifiers && pr.spellRef.modifiers.pull) {
+            for (let j = 0; j < this.enemies.length; j++) {
+              const en = this.enemies[j];
+              if (en.isDummy || this._shouldIgnoreTarget(en, pr.ownerId)) continue;
+              const dx = pr.x - en.x;
+              const dy = pr.y - en.y;
+              const d = Math.hypot(dx, dy);
+              if (d > 6 && d <= 155) {
+                if (en.isPlayerProxy) {
+                  const tp = this._getPlayerById(en.playerId);
+                  if (tp) { tp.x = this._clampX(tp.x + (dx / d) * 170 * dt); tp.y = this._clampY(tp.y + (dy / d) * 170 * dt); }
+                } else {
+                  en.x += (dx / d) * 170 * dt;
+                  en.y += (dy / d) * 170 * dt;
+                }
+              }
+            }
+          }
+
           if (!pr.fromEnemy && pr.ricochet > 0) {
             let bounced = false;
             if (pr.x < 20) { pr.x = 20; pr.vx = Math.abs(pr.vx); bounced = true; }
@@ -2799,29 +3641,38 @@
         }
 
         if (pr.fromEnemy) {
-          if (Math.hypot(pr.x - p.x, pr.y - p.y) <= pr.radius + p.radius) {
-            if (p.shieldTimer > 0 && p.shieldCharges > 0 && p.shieldReflect) {
-              pr.fromEnemy = false;
-              pr.reflected = true;
-              pr.vx = -pr.vx * 2.0;
-              pr.vy = -pr.vy * 2.0;
-              pr.damage *= 2.5;
-              pr.color = '#67e8f9';
-              pr.life = 1.6;
-              p.shieldCharges--;
-              if (p.shieldCharges <= 0) p.shieldTimer = 0;
-              this._addFloatingText(p.x, p.y - 30, 'ОТРАЖЕНО!', '#67e8f9', 0.95);
-              Runecaster.Audio.playBrewReady();
-              continue;
+          const hitTargets = (this.mp.active && this.players.length > 0) ? this.players : (p ? [p] : []);
+          for (let h = 0; h < hitTargets.length; h++) {
+            const tp = hitTargets[h];
+            if (!tp || tp.downed || tp.hp <= 0) continue;
+            if (Math.hypot(pr.x - tp.x, pr.y - tp.y) <= pr.radius + tp.radius) {
+              if (tp.shieldTimer > 0 && tp.shieldCharges > 0 && tp.shieldReflect) {
+                pr.fromEnemy = false;
+                pr.ownerId = tp.id || 'p1';
+                pr.reflected = true;
+                pr.vx = -pr.vx * 2.0;
+                pr.vy = -pr.vy * 2.0;
+                pr.damage *= 2.5;
+                pr.color = '#67e8f9';
+                pr.life = 1.6;
+                tp.shieldCharges--;
+                if (tp.shieldCharges <= 0) tp.shieldTimer = 0;
+                this._addFloatingText(tp.x, tp.y - 30, 'ОТРАЖЕНО!', '#67e8f9', 0.95);
+                Runecaster.Audio.playBrewReady();
+              } else {
+                this._damagePlayer(pr.damage, {}, tp);
+                this.projectiles.splice(i, 1);
+              }
+              break;
             }
-            this._damagePlayer(pr.damage);
-            this.projectiles.splice(i, 1);
           }
         } else {
           let consumed = false;
+          const pOwner = pr.ownerId || (pr.spellRef && pr.spellRef._ownerId) || null;
+          if (pr.spellRef && pOwner) pr.spellRef._ownerId = pOwner;
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
-            if (pr.hitIds.has(en.id) || en.hp <= 0) continue;
+            if (pr.hitIds.has(en.id) || en.hp <= 0 || this._shouldIgnoreTarget(en, pOwner)) continue;
             if (pr.targetId && en.id !== pr.targetId) continue;
             if (Math.hypot(pr.x - en.x, pr.y - en.y) <= pr.radius + en.radius) {
               if (pr.targetId === en.id) pr.targetId = null;
@@ -2833,7 +3684,7 @@
                 this.waves.push({ x: pr.x, y: pr.y, radius: 8, maxRadius: pr.splashRadius, color: pr.color, life: 0.24, maxLife: 0.24 });
                 for (let k = 0; k < this.enemies.length; k++) {
                   const other = this.enemies[k];
-                  if (other.id !== en.id && Math.hypot(other.x - pr.x, other.y - pr.y) <= pr.splashRadius) {
+                  if (other.id !== en.id && !this._shouldIgnoreTarget(other, pOwner) && Math.hypot(other.x - pr.x, other.y - pr.y) <= pr.splashRadius) {
                     this._applySpellHit(other, Math.round(pr.damage * 0.65), pr.spellRef, pr.x, pr.y);
                   }
                 }
@@ -2846,19 +3697,30 @@
               if (pr.split && !pr.isShard) {
                 for (let s = 0; s < 3; s++) {
                   const a = Math.atan2(pr.vy, pr.vx) + (s - 1) * 0.55;
-                  this.projectiles.push(
-                    Runecaster.Entities.createProjectile({
-                      x: en.x, y: en.y, vx: Math.cos(a) * 520, vy: Math.sin(a) * 520,
-                      radius: 5, damage: Math.round(pr.damage * 0.45), element: pr.element,
-                      elementsPresent: pr.elementsPresent, color: pr.color, life: 0.65,
-                      isShard: true, spellRef: pr.spellRef, hitIds: new Set([en.id]),
-                    })
-                  );
+                  const sh = Runecaster.Entities.createProjectile({
+                    x: en.x, y: en.y, vx: Math.cos(a) * 520, vy: Math.sin(a) * 520,
+                    radius: 5, damage: Math.round(pr.damage * 0.45), element: pr.element,
+                    elementsPresent: pr.elementsPresent, color: pr.color, life: 0.65,
+                    isShard: true, spellRef: pr.spellRef, hitIds: new Set([en.id]),
+                  });
+                  sh.ownerId = pOwner || 'p1';
+                  this.projectiles.push(sh);
                 }
               }
 
+              if (!pr.isShard && pr.spellRef && pr.spellRef.modifiers && pr.spellRef.modifiers.leaveZone && !pr._leftZone) {
+                pr._leftZone = true;
+                const lz = Runecaster.Entities.createZone({
+                  x: en.x, y: en.y, radius: 95,
+                  damage: Math.max(12, Math.round(pr.damage * 0.35)),
+                  element: pr.element, elementsPresent: pr.elementsPresent, color: pr.color,
+                  duration: 2.8, tickRate: 0.36, pullStrength: pr.spellRef.modifiers.pull ? 180 : 0, spellRef: pr.spellRef,
+                });
+                lz.ownerId = pOwner || 'p1';
+                this.zones.push(lz);
+              }
+
               if (pr.orbit) {
-                // Orbiting blades reset hitIds periodically via natural loop; skip consuming
                 setTimeout(() => pr.hitIds.delete(en.id), 320);
               } else if (pr.pierce > 0) {
                 pr.pierce--;
@@ -2868,7 +3730,7 @@
                 let bestD = 320;
                 for (let k = 0; k < this.enemies.length; k++) {
                   const cand = this.enemies[k];
-                  if (cand.id === en.id) continue;
+                  if (cand.id === en.id || this._shouldIgnoreTarget(cand, pOwner)) continue;
                   const d = Math.hypot(cand.x - pr.x, cand.y - pr.y);
                   if (d < bestD) { bestD = d; alt = cand; }
                 }
@@ -2894,6 +3756,7 @@
     }
 
     _chainFromEnemy(startEnemy, jumps, dmg, spellRef, color) {
+      const ownerId = (spellRef && spellRef._ownerId) || this._activeCasterId || null;
       const visited = new Set([startEnemy.id]);
       const points = [{ x: startEnemy.x, y: startEnemy.y }];
       let cur = startEnemy;
@@ -2902,7 +3765,7 @@
         let bestD = (spellRef && spellRef.modifiers && spellRef.modifiers.global) ? 2500 : 250;
         for (let k = 0; k < this.enemies.length; k++) {
           const cand = this.enemies[k];
-          if (visited.has(cand.id) || cand.hp <= 0) continue;
+          if (visited.has(cand.id) || cand.hp <= 0 || this._shouldIgnoreTarget(cand, ownerId)) continue;
           const d = Math.hypot(cand.x - cur.x, cand.y - cur.y);
           if (d < bestD) { bestD = d; next = cand; }
         }
@@ -2918,9 +3781,22 @@
     }
 
     _updateEnemies(dt) {
-      const p = this.player;
       for (let i = this.enemies.length - 1; i >= 0; i--) {
         const en = this.enemies[i];
+        if (en.isPlayerProxy) {
+          if (en._fusionCd > 0) en._fusionCd = Math.max(0, en._fusionCd - dt);
+          ['chill', 'freeze', 'shock', 'voidMark', 'wet', 'wind', 'earth', 'stun', 'root', 'fear', 'curse', 'burn', 'poison'].forEach((k) => {
+            if (en.statuses[k] > 0) en.statuses[k] = Math.max(0, en.statuses[k] - dt);
+          });
+          const tp = this._getPlayerById(en.playerId);
+          if (tp) {
+            en.x = tp.x;
+            en.y = tp.y;
+            en.hp = tp.hp;
+            en.maxHp = tp.maxHp;
+          }
+          continue;
+        }
         if (en.hp <= 0) { this._handleEnemyDeath(en, i); continue; }
 
         if (en.hitFlash > 0) en.hitFlash = Math.max(0, en.hitFlash - dt);
@@ -2936,14 +3812,17 @@
         if (en.hp <= 0) { this._handleEnemyDeath(en, i); continue; }
         if (en.isDummy) continue;
 
+        const targetP = this._getNearestAlivePlayer(en.x, en.y);
+        if (!targetP) continue;
+
         const immobilized = en.statuses.freeze > 0 || en.statuses.stun > 0 || en.statuses.root > 0;
         const speedMod = immobilized ? 0 : en.statuses.chill > 0 ? 0.55 : 1.0;
 
         en.vx *= Math.pow(0.05, dt);
         en.vy *= Math.pow(0.05, dt);
 
-        const dx = p.x - en.x;
-        const dy = p.y - en.y;
+        const dx = targetP.x - en.x;
+        const dy = targetP.y - en.y;
         const dist = Math.hypot(dx, dy) || 1;
         const dirSign = en.statuses.fear > 0 ? -1 : 1;
         const nx = (dx / dist) * dirSign;
@@ -2954,7 +3833,7 @@
             en.x += nx * en.speed * 1.15 * dt;
             en.y += ny * en.speed * 1.15 * dt;
           } else if (en.isBoss) {
-            this._updateBoss(en, dt, nx, ny, dist, speedMod);
+            this._updateBoss(en, dt, nx, ny, dist, speedMod, targetP);
           } else if (en.type === 'archer') {
             if (dist > en.range) {
               en.x += nx * en.speed * speedMod * dt;
@@ -3002,16 +3881,24 @@
         en.x = this._clampX(en.x + en.vx * dt);
         en.y = this._clampY(en.y + en.vy * dt);
 
-        if (Math.hypot(p.x - en.x, p.y - en.y) <= p.radius + en.radius) {
-          this._damagePlayer(en.damage);
-          en.vx -= (dx / dist) * 160;
-          en.vy -= (dy / dist) * 160;
+        const alivePlayers = (this.mp.active && this.players.length > 0) ? this.players : [this.player];
+        for (let k = 0; k < alivePlayers.length; k++) {
+          const pl = alivePlayers[k];
+          if (!pl || pl.downed || pl.hp <= 0) continue;
+          if (Math.hypot(pl.x - en.x, pl.y - en.y) <= pl.radius + en.radius) {
+            this._damagePlayer(en.damage, {}, pl);
+            const pdx = pl.x - en.x;
+            const pdy = pl.y - en.y;
+            const pd = Math.hypot(pdx, pdy) || 1;
+            en.vx -= (pdx / pd) * 160;
+            en.vy -= (pdy / pd) * 160;
+          }
         }
       }
     }
 
-    _updateBoss(boss, dt, nx, ny, dist, speedMod) {
-      const p = this.player;
+    _updateBoss(boss, dt, nx, ny, dist, speedMod, targetP) {
+      const p = targetP || this.player;
       if (dist > 165) {
         boss.x += nx * boss.speed * speedMod * dt;
         boss.y += ny * boss.speed * speedMod * dt;
@@ -3050,6 +3937,7 @@
     }
 
     _handleEnemyDeath(en, idx) {
+      if (en.isPlayerProxy) return;
       this.enemies.splice(idx, 1);
       this._spawnBurst(en.x, en.y, en.color, en.isBoss ? 36 : 14, en.isBoss ? 260 : 140);
       this.manaOrbs.push(Runecaster.Entities.createManaOrb(en.x, en.y, en.isBoss ? 35 : 9));
@@ -3070,22 +3958,34 @@
       }
     }
 
-    _checkPlayerDeath() {
-      const p = this.player;
+    _checkPlayerDeath(targetPlayer) {
+      const p = targetPlayer || this.player;
       if (!p || p.hp > 0) return;
       if (this.mode === 'sandbox') {
         p.hp = p.maxHp;
         this._addFloatingText(p.x, p.y - 46, 'БЕССМЕРТИЕ ПОЛИГОНА', '#4ade80', 1.1);
-      } else {
-        this.setTyping(false);
-        if (this.onRequestBlurInput) this.onRequestBlurInput();
-        this.state = 'gameover';
-        if (this.onStateChange) this.onStateChange(this.state);
+        return;
       }
+      if (this.mp.active && this.mp.subMode === 'pvp') {
+        this._checkPvpRoundEnd();
+        return;
+      }
+      if (this.mp.active && this.mp.subMode === 'coop') {
+        if (!p.downed) {
+          p.downed = true;
+          this._addFloatingText(p.x, p.y - 44, `${p.name} ПАЛ!`, '#f43f5e', 1.2);
+        }
+        const allDown = this.players.length > 0 && this.players.every((pl) => pl.downed || pl.hp <= 0);
+        if (!allDown) return;
+      }
+      this.setTyping(false);
+      if (this.onRequestBlurInput) this.onRequestBlurInput();
+      this.state = 'gameover';
+      if (this.onStateChange) this.onStateChange(this.state);
     }
 
-    _damagePlayer(amount, opts = {}) {
-      const p = this.player;
+    _damagePlayer(amount, opts = {}, targetPlayer = null) {
+      const p = targetPlayer || this.player;
       if (!p) return;
 
       if (opts.isFriendlyFire) {
@@ -3095,7 +3995,7 @@
         this._addFloatingText(p.x, p.y - 34, `${opts.label || 'ФРЕНДЛИ ФАЕР!'} -${amount}`, '#f43f5e', 1.15);
         this._spawnBurst(p.x, p.y, '#f43f5e', 16, 180);
         Runecaster.Audio.playHurt();
-        this._checkPlayerDeath();
+        this._checkPlayerDeath(p);
         return;
       }
 
@@ -3117,7 +4017,7 @@
       this.addShake(8, 0.2);
       this._addFloatingText(p.x, p.y - 34, `-${amount}`, '#f43f5e', 1.15);
       Runecaster.Audio.playHurt();
-      this._checkPlayerDeath();
+      this._checkPlayerDeath(p);
     }
 
     _applyPlayerSelfDebuffs(spell, isMajorBackfire) {
@@ -3210,13 +4110,19 @@
     }
 
     _updateManaOrbs(dt) {
-      const p = this.player;
       for (let i = this.manaOrbs.length - 1; i >= 0; i--) {
         const orb = this.manaOrbs[i];
         orb.life -= dt;
         orb.vx *= Math.pow(0.08, dt);
         orb.vy *= Math.pow(0.08, dt);
 
+        const p = this._getNearestAlivePlayer(orb.x, orb.y);
+        if (!p) {
+          orb.x += orb.vx * dt;
+          orb.y += orb.vy * dt;
+          if (orb.life <= 0) this.manaOrbs.splice(i, 1);
+          continue;
+        }
         const dx = p.x - orb.x;
         const dy = p.y - orb.y;
         const d = Math.hypot(dx, dy) || 1;
@@ -3294,8 +4200,13 @@
           this.waveDirector.spawnTimer = Math.max(0.35, 1.15 - this.wave * 0.06);
         }
       } else if (this.enemies.length === 0) {
-        this.player.hp = Math.min(this.player.maxHp, this.player.hp + 25);
-        this.player.mana = this.player.maxMana;
+        const list = (this.mp.active && this.players.length > 0) ? this.players : [this.player];
+        for (let i = 0; i < list.length; i++) {
+          const pl = list[i];
+          if (!pl) continue;
+          pl.hp = Math.min(pl.maxHp, pl.hp + 25);
+          pl.mana = pl.maxMana;
+        }
         this._startWave(this.wave + 1);
       }
     }
@@ -3303,9 +4214,15 @@
     addShake(mag, duration) {
       this.shakeMag = Math.max(this.shakeMag, mag);
       this.shakeTime = Math.max(this.shakeTime, duration);
+      if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
+        this.mp.pendingEvents.push({ k: 'sh', mag, dur: duration });
+      }
     }
 
     _spawnBurst(x, y, color, count, speed) {
+      if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
+        this.mp.pendingEvents.push({ k: 'b', x: Math.round(x), y: Math.round(y), color, count: Math.min(18, count), speed: Math.round(speed) });
+      }
       for (let i = 0; i < count; i++) {
         if (this.particles.length >= 450) this.particles.shift();
         const ang = Math.random() * Math.PI * 2;
@@ -3320,8 +4237,270 @@
     }
 
     _addFloatingText(x, y, text, color, scale = 1, vy = -48) {
+      if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
+        this.mp.pendingEvents.push({ k: 'ft', x: Math.round(x), y: Math.round(y), text, color, scale, vy });
+      }
       if (this.floatingTexts.length >= 60) this.floatingTexts.shift();
       this.floatingTexts.push(Runecaster.Entities.createFloatingText(x, y, text, color, scale, vy));
+    }
+
+    handleNetMessage(msg) {
+      if (!msg || !this.mp.active) return;
+      if (this.mp.role === 'host') {
+        const p2 = this._getPlayerById('p2');
+        if (!p2) return;
+        if (msg.type === 'input') {
+          if (msg.moveKeys) {
+            p2.moveKeys = {
+              up: Boolean(msg.moveKeys.up),
+              down: Boolean(msg.moveKeys.down),
+              left: Boolean(msg.moveKeys.left),
+              right: Boolean(msg.moveKeys.right),
+            };
+          }
+          if (msg.pointer) {
+            p2.pointer = {
+              x: Number(msg.pointer.x) || p2.x,
+              y: Number(msg.pointer.y) || p2.y,
+              rmbDown: Boolean(msg.pointer.rmbDown),
+            };
+          }
+          p2.isTyping = Boolean(msg.isTyping);
+          if (typeof msg.activeSlot === 'number' && msg.activeSlot >= 0 && msg.activeSlot < 4) {
+            p2.activeSlot = msg.activeSlot;
+          }
+        } else if (msg.type === 'submit_spell') {
+          this._withCaster(p2, () => this.submitSpellDescription(msg.text, msg.slotIdx));
+        } else if (msg.type === 'cast_slot') {
+          this._withCaster(p2, () => this.castSlot(msg.slotIdx));
+        } else if (msg.type === 'request_restart') {
+          this.restartMultiplayerMatch();
+        }
+      } else if (this.mp.role === 'guest') {
+        if (msg.type === 'welcome') {
+          if (this.mp.subMode !== msg.subMode) {
+            this.startMultiplayer('guest', msg.subMode, this.mp.roomCode);
+          }
+        } else if (msg.type === 'state') {
+          this._applyNetSnapshot(msg);
+        } else if (msg.type === 'restart') {
+          this.startMultiplayer('guest', msg.subMode || this.mp.subMode, this.mp.roomCode);
+        }
+      }
+    }
+
+    _serializePlayer(pl) {
+      if (!pl) return null;
+      return {
+        id: pl.id,
+        name: pl.name,
+        accentColor: pl.accentColor,
+        x: Math.round(pl.x),
+        y: Math.round(pl.y),
+        aimAngle: +pl.aimAngle.toFixed(3),
+        hp: Math.round(pl.hp),
+        maxHp: pl.maxHp,
+        mana: Math.round(pl.mana),
+        maxMana: pl.maxMana,
+        downed: Boolean(pl.downed),
+        invulnTimer: +(pl.invulnTimer || 0).toFixed(2),
+        shieldTimer: +(pl.shieldTimer || 0).toFixed(2),
+        shieldCharges: pl.shieldCharges || 0,
+        shieldColor: pl.shieldColor || '#67e8f9',
+        selfBurn: +(pl.selfBurn || 0).toFixed(2),
+        selfPoison: +(pl.selfPoison || 0).toFixed(2),
+        selfFreeze: +(pl.selfFreeze || 0).toFixed(2),
+        selfStun: +(pl.selfStun || 0).toFixed(2),
+        hurtFlash: +(pl.hurtFlash || 0).toFixed(2),
+        activeSlot: pl.activeSlot || 0,
+        slots: pl.slots.map((s) => ({
+          index: s.index,
+          status: s.status,
+          brewProgress: +(s.brewProgress || 0).toFixed(2),
+          brewTime: +(s.brewTime || 1).toFixed(2),
+          charges: s.charges || 0,
+          maxCharges: s.maxCharges || 0,
+          cooldown: +(s.cooldown || 0).toFixed(2),
+          displayName: s.spell ? s.spell.displayName : '',
+          color: s.spell ? s.spell.color : '#64748b',
+          manaCost: s.spell ? s.spell.manaCost : 0,
+          selfHarm: s.spell ? Boolean(s.spell.selfHarm) : false,
+          isMajor: s.spell ? Boolean(s.spell.backfire && s.spell.backfire.severity === 'major') : false,
+        })),
+      };
+    }
+
+    serializeState() {
+      const r = (v) => Math.round(v);
+      const f2 = (v) => +((v || 0).toFixed(2));
+      const events = this.mp.pendingEvents.splice(0, 60);
+      return {
+        type: 'state',
+        t: f2(this.time),
+        wave: this.wave,
+        bannerTimer: f2(this.waveDirector.waveBannerTimer),
+        state: this.state,
+        subMode: this.mp.subMode,
+        scores: { ...this.mp.scores },
+        roundBanner: this.mp.roundBanner || '',
+        scrollsCrafted: this.scrollsCrafted,
+        spellsCast: this.spellsCast,
+        p1: this._serializePlayer(this._getPlayerById('p1')),
+        p2: this._serializePlayer(this._getPlayerById('p2')),
+        enemies: this.enemies.filter((e) => !e.isPlayerProxy).map((e) => ({
+          id: e.id, type: e.type, name: e.name, isBoss: e.isBoss, isDummy: e.isDummy,
+          bossVariantIdx: e.bossVariantIdx || 0,
+          x: r(e.x), y: r(e.y), radius: e.radius, hp: r(e.hp), maxHp: e.maxHp,
+          color: e.color, hitFlash: f2(e.hitFlash),
+          shieldHp: r(e.shieldHp || 0), shieldElement: e.shieldElement || null,
+          statuses: { ...e.statuses },
+        })),
+        projectiles: this.projectiles.map((pr) => ({
+          id: pr.id, x: r(pr.x), y: r(pr.y), vx: r(pr.vx), vy: r(pr.vy),
+          radius: pr.radius, color: pr.color, fromEnemy: pr.fromEnemy,
+          tag: pr.tag, frozenTimer: f2(pr.frozenTimer), hooks: pr.hooks && pr.hooks.length ? [1] : [],
+          trail: pr.trail ? pr.trail.slice(-4).map((pt) => ({ x: r(pt.x), y: r(pt.y) })) : [],
+        })),
+        zones: this.zones.map((z) => ({
+          id: z.id, x: r(z.x), y: r(z.y), radius: r(z.radius), color: z.color,
+          life: f2(z.life), maxLife: f2(z.maxLife), phase: f2(z.phase),
+          tag: z.tag, frozenTimer: f2(z.frozenTimer), hooks: z.hooks && z.hooks.length ? [1] : [],
+        })),
+        turrets: this.turrets.map((t) => ({
+          id: t.id, x: r(t.x), y: r(t.y), angle: f2(t.angle), color: t.color,
+          life: f2(t.life), maxLife: f2(t.maxLife), tag: t.tag, hooks: t.hooks && t.hooks.length ? [1] : [],
+        })),
+        walls: this.walls.map((w) => ({
+          id: w.id, x1: r(w.x1), y1: r(w.y1), x2: r(w.x2), y2: r(w.y2),
+          thickness: w.thickness, color: w.color, life: f2(w.life), maxLife: f2(w.maxLife),
+          tag: w.tag, hooks: w.hooks && w.hooks.length ? [1] : [],
+        })),
+        mines: this.mines.map((m) => ({
+          id: m.id, x: r(m.x), y: r(m.y), blastRadius: r(m.blastRadius), color: m.color,
+          life: f2(m.life), armTimer: f2(m.armTimer), tag: m.tag, hooks: m.hooks && m.hooks.length ? [1] : [],
+        })),
+        minions: this.minions.map((m) => ({
+          id: m.id, x: r(m.x), y: r(m.y), radius: m.radius, color: m.color,
+          life: f2(m.life), maxLife: f2(m.maxLife), tag: m.tag, frozenTimer: f2(m.frozenTimer),
+          hooks: m.hooks && m.hooks.length ? [1] : [],
+        })),
+        slashes: this.slashes.map((s) => ({
+          x: r(s.x), y: r(s.y), angle: f2(s.angle), arcHalf: f2(s.arcHalf), radius: r(s.radius),
+          color: s.color, life: f2(s.life), maxLife: f2(s.maxLife),
+        })),
+        waves: this.waves.map((w) => ({
+          x: r(w.x), y: r(w.y), radius: r(w.radius), maxRadius: r(w.maxRadius),
+          color: w.color, life: f2(w.life), maxLife: f2(w.maxLife),
+        })),
+        beams: this.beams.map((b) => ({
+          x1: r(b.x1), y1: r(b.y1), x2: r(b.x2), y2: r(b.y2), width: b.width,
+          color: b.color, life: f2(b.life), maxLife: f2(b.maxLife),
+        })),
+        lightnings: this.lightnings.map((l) => ({
+          points: l.points.map((pt) => ({ x: r(pt.x), y: r(pt.y) })),
+          color: l.color, life: f2(l.life), maxLife: f2(l.maxLife),
+        })),
+        manaOrbs: this.manaOrbs.map((o) => ({ x: r(o.x), y: r(o.y), radius: o.radius })),
+        craters: this.craters.map((c) => ({ x: r(c.x), y: r(c.y), radius: r(c.radius), life: f2(c.life), maxLife: f2(c.maxLife) })),
+        pendingMeteors: this.pendingMeteors.map((m) => ({
+          x: r(m.x), y: r(m.y), radius: r(m.radius), delay: f2(m.delay), maxDelay: f2(m.maxDelay), color: m.color,
+        })),
+        events,
+      };
+    }
+
+    _applyNetPlayer(target, src, isLocal) {
+      if (!target || !src) return;
+      target.netTargetX = src.x;
+      target.netTargetY = src.y;
+      if (Math.hypot(src.x - target.x, src.y - target.y) > 120) {
+        target.x = src.x;
+        target.y = src.y;
+      }
+      if (!isLocal) target.aimAngle = src.aimAngle;
+      target.hp = src.hp;
+      target.maxHp = src.maxHp;
+      target.mana = src.mana;
+      target.maxMana = src.maxMana;
+      target.downed = src.downed;
+      target.invulnTimer = src.invulnTimer;
+      target.shieldTimer = src.shieldTimer;
+      target.shieldCharges = src.shieldCharges;
+      target.shieldColor = src.shieldColor;
+      target.selfBurn = src.selfBurn;
+      target.selfPoison = src.selfPoison;
+      target.selfFreeze = src.selfFreeze;
+      target.selfStun = src.selfStun;
+      target.hurtFlash = src.hurtFlash;
+      target.activeSlot = src.activeSlot;
+      if (Array.isArray(src.slots)) {
+        target.slots = src.slots.map((s) => ({
+          index: s.index,
+          status: s.status,
+          brewProgress: s.brewProgress,
+          brewTime: s.brewTime,
+          charges: s.charges,
+          maxCharges: s.maxCharges,
+          cooldown: s.cooldown,
+          spell: s.displayName ? {
+            displayName: s.displayName,
+            color: s.color,
+            manaCost: s.manaCost,
+            selfHarm: s.selfHarm,
+            backfire: s.isMajor ? { severity: 'major', reasons: [] } : { severity: 'none', reasons: [] },
+          } : null,
+        }));
+      }
+    }
+
+    _applyNetSnapshot(snap) {
+      if (!snap) return;
+      this.wave = snap.wave || 1;
+      this.waveDirector.waveBannerTimer = snap.bannerTimer || 0;
+      this.mp.scores = snap.scores || this.mp.scores;
+      this.mp.roundBanner = snap.roundBanner || '';
+      this.scrollsCrafted = snap.scrollsCrafted || 0;
+      this.spellsCast = snap.spellsCast || 0;
+
+      const p1 = this._getPlayerById('p1');
+      const p2 = this._getPlayerById('p2');
+      this._applyNetPlayer(p1, snap.p1, false);
+      this._applyNetPlayer(p2, snap.p2, true);
+
+      this.enemies = snap.enemies || [];
+      this.projectiles = snap.projectiles || [];
+      this.zones = snap.zones || [];
+      this.turrets = snap.turrets || [];
+      this.walls = snap.walls || [];
+      this.mines = snap.mines || [];
+      this.minions = snap.minions || [];
+      this.slashes = snap.slashes || [];
+      this.waves = snap.waves || [];
+      this.beams = snap.beams || [];
+      this.lightnings = snap.lightnings || [];
+      this.manaOrbs = snap.manaOrbs || [];
+      this.craters = snap.craters || [];
+      this.pendingMeteors = snap.pendingMeteors || [];
+
+      if (Array.isArray(snap.events)) {
+        for (let i = 0; i < snap.events.length; i++) {
+          const ev = snap.events[i];
+          if (ev.k === 'ft') {
+            if (this.floatingTexts.length >= 60) this.floatingTexts.shift();
+            this.floatingTexts.push(Runecaster.Entities.createFloatingText(ev.x, ev.y, ev.text, ev.color, ev.scale, ev.vy));
+          } else if (ev.k === 'b') {
+            this._spawnBurst(ev.x, ev.y, ev.color, ev.count, ev.speed);
+          } else if (ev.k === 'sh') {
+            this.addShake(ev.mag, ev.dur);
+          }
+        }
+      }
+
+      if (snap.state && snap.state !== this.state && (snap.state === 'gameover' || snap.state === 'playing')) {
+        this.state = snap.state;
+        if (this.onStateChange) this.onStateChange(this.state);
+      }
+      if (this.onMpUpdate) this.onMpUpdate();
     }
   }
 

@@ -16,6 +16,22 @@
     engine.onRequestBlurInput = () => ui.blurInput();
     engine.onSlotFlash = (idx) => ui.flashSlot(idx);
 
+    if (Runecaster.Net) {
+      Runecaster.Net.onStatusChange = (status, msg) => ui.updateMpStatus(status, msg);
+      Runecaster.Net.onMessage = (msg) => engine.handleNetMessage(msg);
+      Runecaster.Net.onConnected = (role, subMode, code) => ui.onMpConnected(role, subMode, code);
+      Runecaster.Net.onDisconnected = () => ui.onMpDisconnected();
+    }
+
+    const updatePointerFromEvent = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const rawX = e.clientX - rect.left;
+      const rawY = e.clientY - rect.top;
+      const tf = renderer.getViewportTransform ? renderer.getViewportTransform(engine) : { scale: 1, offX: 0, offY: 0 };
+      engine.pointer.x = (rawX - tf.offX) / (tf.scale || 1);
+      engine.pointer.y = (rawY - tf.offY) / (tf.scale || 1);
+    };
+
     function handleResize() {
       const w = global.innerWidth;
       const h = global.innerHeight;
@@ -26,12 +42,20 @@
     handleResize();
     global.addEventListener('resize', handleResize);
 
+    if (global.location && global.location.search) {
+      const params = new URLSearchParams(global.location.search);
+      const roomParam = params.get('room');
+      if (roomParam) {
+        setTimeout(() => ui.openMpModal(roomParam), 60);
+      }
+    }
+
     global.addEventListener('keydown', (e) => {
       if (e.repeat) {
         if (e.code === 'Tab') e.preventDefault();
         return;
       }
-      if (document.activeElement && document.activeElement.id === 'lex-search') {
+      if (document.activeElement && (document.activeElement.id === 'lex-search' || document.activeElement.id === 'mp-join-input')) {
         if (e.code === 'Tab' || e.code === 'Escape') {
           document.activeElement.blur();
           engine.handleKeyDown(e);
@@ -45,23 +69,17 @@
       engine.handleKeyUp(e);
     });
 
-    canvas.addEventListener('mousemove', (e) => {
-      const rect = canvas.getBoundingClientRect();
-      engine.pointer.x = e.clientX - rect.left;
-      engine.pointer.y = e.clientY - rect.top;
-    });
+    canvas.addEventListener('mousemove', updatePointerFromEvent);
 
     canvas.addEventListener('mousedown', (e) => {
       Runecaster.Audio.init();
-      const rect = canvas.getBoundingClientRect();
-      engine.pointer.x = e.clientX - rect.left;
-      engine.pointer.y = e.clientY - rect.top;
+      updatePointerFromEvent(e);
 
       if (engine.state !== 'playing') return;
 
       if (e.button === 2) {
         engine.pointer.rmbDown = true;
-        if (engine.player) {
+        if (engine.player && !(engine.mp && engine.mp.active && engine.mp.role === 'guest')) {
           engine.player.targetX = engine.pointer.x;
           engine.player.targetY = engine.pointer.y;
           engine.player.hasMoveTarget = true;
@@ -89,7 +107,7 @@
       engine.moveKeys = { up: false, down: false, left: false, right: false };
       engine.setTyping(false);
       ui.blurInput();
-      if (engine.state === 'playing') {
+      if (engine.state === 'playing' && !(engine.mp && engine.mp.active)) {
         engine.state = 'paused';
         ui.syncState('paused');
       }

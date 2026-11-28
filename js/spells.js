@@ -429,7 +429,7 @@
   };
 
   const COMPOUND_LIST = [
-    { key: 'telo kiwen',    name: 'Лёд / Град',             form: 'wave',       els: ['ice'],                mods: ['freeze', 'stun'] },
+    { key: 'telo kiwen',    name: 'Лёд / Град',             form: 'wave',       els: ['ice'],                mods: ['freeze', 'stun', 'split'] },
     { key: 'telo seli',     name: 'Лава / Кипяток',         form: 'wave',       els: ['fire', 'water'],      mods: ['burn', 'explosive', 'leaveZone'] },
     { key: 'telo sewi',     name: 'Ливень',                 form: 'meteor',     els: ['water'],              mods: ['push', 'slow'], count: 4 },
     { key: 'telo suli',     name: 'Цунами',                 form: 'wave',       els: ['water'],              mods: ['giant', 'push', 'global'] },
@@ -440,14 +440,14 @@
     { key: 'telo misikeke', name: 'Живая вода',             form: 'shield',     els: ['light', 'water'],     mods: ['vampiric', 'mana_drain', 'invuln'] },
     { key: 'kiwen seli',    name: 'Лавовый метеор',         form: 'meteor',     els: ['earth', 'fire'],      mods: ['explosive', 'burn', 'leaveZone'] },
     { key: 'kiwen sewi',    name: 'Метеорит',               form: 'meteor',     els: ['earth', 'fire'],      mods: ['explosive', 'stun'] },
-    { key: 'nena seli',     name: 'Вулкан',                 form: 'meteor',     els: ['fire', 'earth'],      mods: ['giant', 'explosive', 'burn', 'leaveZone'] },
+    { key: 'nena seli',     name: 'Вулкан',                 form: 'meteor',     els: ['fire', 'earth'],      mods: ['giant', 'explosive', 'burn', 'leaveZone', 'split'] },
     { key: 'ma tawa',       name: 'Землетрясение',          form: 'wave',       els: ['earth'],              mods: ['global', 'stun', 'push', 'explosive'] },
     { key: 'ma pakala',     name: 'Разлом земли',           form: 'wave',       els: ['earth'],              mods: ['global', 'stun', 'push', 'explosive'] },
-    { key: 'kon tawa',      name: 'Ураган',                 form: 'zone',       els: ['wind'],               mods: ['pull', 'push', 'fast', 'giant'] },
+    { key: 'kon tawa',      name: 'Ураган',                 form: 'zone',       els: ['wind'],               mods: ['pull', 'push', 'fast', 'giant', 'split'] },
     { key: 'kon seli',      name: 'Огненный смерч',         form: 'zone',       els: ['fire', 'wind'],       mods: ['burn', 'pull', 'explosive'] },
     { key: 'kon lete',      name: 'Буран / Метель',         form: 'wave',       els: ['ice', 'wind'],        mods: ['freeze', 'push', 'slow'] },
     { key: 'suno pimeja',   name: 'Чёрное солнце (Затмение)', form: 'zone',     els: ['void', 'light'],      mods: ['pull', 'colossal', 'vampiric'] },
-    { key: 'lupa pimeja',   name: 'Чёрная дыра',            form: 'zone',       els: ['void'],               mods: ['pull', 'power', 'giant'] },
+    { key: 'lupa pimeja',   name: 'Чёрная дыра',            form: 'zone',       els: ['void'],               mods: ['pull', 'power', 'giant', 'explosive'] },
     { key: 'lupa tawa',     name: 'Портал-рывок',           form: 'blink',      els: ['void'],               mods: ['pull', 'leaveZone'] },
     { key: 'tomo tawa',     name: 'Колесница-таран',        form: 'blink',      els: ['earth'],              mods: ['invuln', 'push', 'stun'] },
     { key: 'kalama wawa',   name: 'Гром и молния',          form: 'wave',       els: ['lightning', 'sound'], mods: ['stun', 'chain', 'push'] },
@@ -478,7 +478,7 @@
     { key: 'pilin ike',     name: 'Волна ужаса',            form: 'wave',       els: ['mind'],               mods: ['fear', 'curse', 'slow'] },
     { key: 'pilin pona',    name: 'Аура вдохновения',       form: 'shield',     els: ['light', 'mind'],      mods: ['vampiric', 'mana_drain', 'fast'] },
     { key: 'tenpo pini',    name: 'Откат времени',          form: 'wave',       els: ['time', 'blood'],      mods: ['execute', 'slow', 'vampiric'] },
-    { key: 'tenpo kama',    name: 'Предвидение',            form: 'blink',      els: ['time'],               mods: ['fast', 'echo', 'invuln'] },
+    { key: 'tenpo kama',    name: 'Предвидение',            form: 'blink',      els: ['time'],               mods: ['fast', 'echo', 'invuln', 'leaveZone'] },
   ];
 
   const COMPOUND_PHRASES = {};
@@ -1226,6 +1226,8 @@
     const modifiers = {};
     let form = 'projectile';
     let headWord = null;
+    let compoundKey = null;
+    let compoundName = null;
     let stepTag = null;
     let numSum = 0;
     let inNumChain = false;
@@ -1349,6 +1351,7 @@
       for (let i = 0; i < seg0.length; i++) {
         const comp = i + 1 < seg0.length ? matchCompound(seg0[i], seg0[i + 1]) : null;
         if (comp) {
+          if (!compoundKey) { compoundKey = comp.key; compoundName = comp.name; }
           if (comp.els) comp.els.forEach((el) => addEl(el));
           if (comp.mods) addMods(comp.mods);
           const cCol = comp.els[0] && ELEMENTS[comp.els[0]] ? ELEMENTS[comp.els[0]].color : '#fde047';
@@ -1380,6 +1383,7 @@
 
         const piComp = subMods.length >= 1 ? matchCompound(subHead, subMods[0]) : null;
         if (piComp) {
+          if (!compoundKey) { compoundKey = piComp.key; compoundName = piComp.name; }
           if (piComp.els) {
             piComp.els.forEach((el) => addEl(el));
             if (ELEMENTS[piComp.els[0]]) grpColor = ELEMENTS[piComp.els[0]].color;
@@ -1438,7 +1442,7 @@
         tags.push({
           word: grpText,
           ru: `группа: ${grpNotes.join(' + ')}`,
-          role: 'pi_group',
+          role: piComp ? 'compound' : 'pi_group',
           color: grpColor,
           svg: getGlyphSvg(sw),
         });
@@ -1490,6 +1494,7 @@
           if (argTokens.length > 0) {
             const toolComp = argTokens.length >= 2 ? matchCompound(argTokens[0], argTokens[1]) : null;
             if (toolComp) {
+              if (!compoundKey) { compoundKey = toolComp.key; compoundName = toolComp.name; }
               if (form === 'blast' || form === 'projectile') form = toolComp.form;
               if (toolComp.els) toolComp.els.forEach((el) => addEl(el));
               if (toolComp.mods) addMods(toolComp.mods);
@@ -1726,6 +1731,8 @@
           if (objComp) {
             form = objComp.form;
             if (!headWord) headWord = cleanObjTokens[0].entry.word;
+            compoundKey = objComp.key;
+            compoundName = objComp.name;
             if (objComp.els) objComp.els.forEach((el) => addEl(el));
             if (objComp.mods) addMods(objComp.mods);
             if (objComp.count && objComp.count > 1) extraCount = Math.max(extraCount, objComp.count - 1);
@@ -1842,6 +1849,8 @@
           if (headComp) {
             form = headComp.form;
             if (!headWord) headWord = cleanGrouped[headIdx].entry.word;
+            compoundKey = headComp.key;
+            compoundName = headComp.name;
             if (headComp.els) headComp.els.forEach((el) => addEl(el));
             if (headComp.mods) addMods(headComp.mods);
             if (headComp.count && headComp.count > 1) extraCount = Math.max(extraCount, headComp.count - 1);
@@ -1890,6 +1899,8 @@
       primaryElement: elements[0],
       form,
       headWord,
+      compoundKey,
+      compoundName,
       tag: stepTag,
       modifiers,
       rawCount,
@@ -2391,6 +2402,10 @@
       brewTime += 0.15;
     }
 
+    if (parsedStep.compoundKey) {
+      damage *= 1.18;
+    }
+
     if (parsedStep.brewScale) {
       brewTime *= parsedStep.brewScale;
     }
@@ -2401,6 +2416,8 @@
       kind: 'spell',
       form: parsedStep.form,
       headWord: parsedStep.headWord || null,
+      compoundKey: parsedStep.compoundKey || null,
+      compoundName: parsedStep.compoundName || null,
       tag: parsedStep.tag || null,
       elements: realElements,
       primaryElement: primary,
@@ -2454,7 +2471,11 @@
     const brewTime = Math.max(0.35, Math.min(3.2, +totalBrew.toFixed(2)));
     const charges = Math.max(1, minCharges);
     const manaCost = isDefineOnly ? 0 : Math.max(4, Math.min(48, Math.round(totalMana)));
-    const displayName = cleanRaw.length > 34 ? cleanRaw.slice(0, 32) + '…' : cleanRaw;
+    const rawWithComp = headStep.compoundName && cleanRaw.toLowerCase() === headStep.compoundKey
+      ? `${cleanRaw} · ${headStep.compoundName}`
+      : cleanRaw;
+    const maxLen = headStep.compoundName && cleanRaw.toLowerCase() === headStep.compoundKey ? 36 : 34;
+    const displayName = rawWithComp.length > maxLen ? rawWithComp.slice(0, maxLen - 2) + '…' : rawWithComp;
     const harmStep = compiledSteps.find((st) => st.selfHarm);
     const fusionStep = compiledSteps.find((st) => st.fusionReaction);
 
@@ -2464,6 +2485,8 @@
       normalizedKey: parsed.norm,
       displayName,
       ...headStep,
+      compoundKey: headStep.compoundKey || null,
+      compoundName: headStep.compoundName || null,
       isDefineOnly,
       fusionReaction: headStep.fusionReaction || (fusionStep ? fusionStep.fusionReaction : null),
       steps: compiledSteps,
@@ -2482,15 +2505,24 @@
   }
 
   const REACTIONS = {
-    thermo:         { id: 'thermo',         name: 'ТЕРМОШОК!',        accent: '#f97316', desc: 'seli + lete: паровой взрыв по площади' },
-    superconduct:   { id: 'superconduct',   name: 'СВЕРХПРОВОДНИК!',  accent: '#38bdf8', desc: 'lete + wawa: x2.2 урон и ледяные осколки' },
-    overload:       { id: 'overload',       name: 'ПЕРЕГРУЗКА!',      accent: '#fb923c', desc: 'seli + wawa: взрывное отбрасывание' },
+    thermo:         { id: 'thermo',         name: 'ТЕРМОШОК!',         accent: '#f97316', desc: 'seli + lete: паровой взрыв по площади' },
+    superconduct:   { id: 'superconduct',   name: 'СВЕРХПРОВОДНИК!',   accent: '#38bdf8', desc: 'lete + wawa: x2.2 урон и ледяные осколки' },
+    overload:       { id: 'overload',       name: 'ПЕРЕГРУЗКА!',       accent: '#fb923c', desc: 'seli + wawa: взрывное отбрасывание' },
     acid_blast:     { id: 'acid_blast',     name: 'КИСЛОТНАЯ ВСПЫШКА!', accent: '#4ade80', desc: 'jaki + seli/wawa: снимает броню и взрывается' },
     void_detonation:{ id: 'void_detonation',name: 'ДЕТОНАЦИЯ ПУСТОТЫ!', accent: '#c084fc', desc: 'pimeja + стихия: стягивает врагов и +40% урона' },
-    electroshock:   { id: 'electroshock',   name: 'ЭЛЕКТРОШОК!',      accent: '#38bdf8', desc: 'telo + wawa: разряд по всем мокрым врагам' },
-    deep_freeze:    { id: 'deep_freeze',    name: 'ГЛУБОКИЙ ЛЁД!',    accent: '#bae6fd', desc: 'telo + lete: ледяная глыба на 3с' },
-    fire_tornado:   { id: 'fire_tornado',   name: 'ОГНЕННЫЙ СМЕРЧ!',  accent: '#fb7185', desc: 'seli + kon: расширяющийся огненный вихрь' },
-    magma_quake:    { id: 'magma_quake',    name: 'МАГМОВЫЙ РАЗЛОМ!', accent: '#f59e0b', desc: 'seli + kiwen: взрыв лавы и оглушение' },
+    electroshock:   { id: 'electroshock',   name: 'ЭЛЕКТРОШОК!',       accent: '#38bdf8', desc: 'telo + wawa: разряд по всем мокрым врагам' },
+    deep_freeze:    { id: 'deep_freeze',    name: 'ГЛУБОКИЙ ЛЁД!',     accent: '#bae6fd', desc: 'telo + lete: ледяная глыба на 3с' },
+    fire_tornado:   { id: 'fire_tornado',   name: 'ОГНЕННЫЙ СМЕРЧ!',   accent: '#fb7185', desc: 'seli + kon: расширяющийся огненный вихрь' },
+    magma_quake:    { id: 'magma_quake',    name: 'МАГМОВЫЙ РАЗЛОМ!',  accent: '#f59e0b', desc: 'seli + kiwen: взрыв лавы и оглушение' },
+    steam_blast:    { id: 'steam_blast',    name: 'ПАРОВОЙ ВЗРЫВ!',    accent: '#fb923c', desc: 'seli + telo: обжигающий пар и ударная волна' },
+    eclipse:        { id: 'eclipse',        name: 'ЗАТМЕНИЕ!',         accent: '#e879f9', desc: 'pimeja + suno: стягивает врагов, вспышка и лечение' },
+    blizzard:       { id: 'blizzard',       name: 'БУРАН!',            accent: '#7dd3fc', desc: 'lete + kon: ледяные осколки и массовая заморозка' },
+    thunderclap:    { id: 'thunderclap',    name: 'ГРОМОВОЙ УДАР!',    accent: '#fde047', desc: 'wawa + kalama: оглушающая волна и цепь молний' },
+    spore_burst:    { id: 'spore_burst',    name: 'СПОРОВЫЙ ВЗРЫВ!',   accent: '#86efac', desc: 'kasi + jaki: корни и залп ядовитых спор' },
+    necrosis:       { id: 'necrosis',       name: 'НЕКРОЗ!',           accent: '#f43f5e', desc: 'jaki + moli: снятие брони, казнь и вампиризм' },
+    solar_flare:    { id: 'solar_flare',    name: 'СОЛНЕЧНАЯ ВСПЫШКА!',accent: '#fde047', desc: 'suno + seli: ослепляющий взрыв огня и лечение' },
+    chrono_rift:    { id: 'chrono_rift',    name: 'РАЗЛОМ ВРЕМЕНИ!',   accent: '#a78bfa', desc: 'tenpo + moli/pimeja: стазис и временной разрыв' },
+    holy_tide:      { id: 'holy_tide',      name: 'СИЯЮЩИЙ ПОТОК!',   accent: '#67e8f9', desc: 'suno + telo/pilin: волна света, лечение и мана' },
   };
 
   function findElementFusion(realElements) {
@@ -2498,6 +2530,15 @@
     const has = (el) => realElements.includes(el);
     if (has('ice') && has('lightning')) return REACTIONS.superconduct;
     if (has('fire') && has('ice')) return REACTIONS.thermo;
+    if (has('fire') && has('water')) return REACTIONS.steam_blast;
+    if (has('void') && has('light')) return REACTIONS.eclipse;
+    if (has('ice') && has('wind')) return REACTIONS.blizzard;
+    if (has('lightning') && has('sound')) return REACTIONS.thunderclap;
+    if (has('nature') && has('poison')) return REACTIONS.spore_burst;
+    if (has('poison') && has('blood')) return REACTIONS.necrosis;
+    if (has('light') && has('fire')) return REACTIONS.solar_flare;
+    if (has('time') && (has('blood') || has('void') || has('mind'))) return REACTIONS.chrono_rift;
+    if (has('light') && (has('water') || has('mind'))) return REACTIONS.holy_tide;
     if (has('fire') && has('lightning')) return REACTIONS.overload;
     if (has('poison') && (has('fire') || has('lightning'))) return REACTIONS.acid_blast;
     if (has('water') && has('lightning')) return REACTIONS.electroshock;
@@ -2527,6 +2568,12 @@
     }
     if ((incomingElement === 'lightning' && hasCold) || (incomingElement === 'ice' && hasShock)) {
       return { reaction: REACTIONS.superconduct, consume: incomingElement === 'lightning' ? ['chill', 'freeze'] : ['shock'] };
+    }
+    if ((incomingElement === 'fire' && hasWet) || (incomingElement === 'water' && hasBurn)) {
+      return { reaction: REACTIONS.steam_blast, consume: incomingElement === 'fire' ? ['wet'] : ['burn'] };
+    }
+    if ((incomingElement === 'ice' && hasWind) || (incomingElement === 'wind' && hasCold)) {
+      return { reaction: REACTIONS.blizzard, consume: incomingElement === 'ice' ? ['wind'] : ['chill', 'freeze'] };
     }
     if ((incomingElement === 'fire' && hasShock) || (incomingElement === 'lightning' && hasBurn)) {
       return { reaction: REACTIONS.overload, consume: incomingElement === 'fire' ? ['shock'] : ['burn'] };

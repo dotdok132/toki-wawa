@@ -8,15 +8,29 @@
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
       this.dpr = Math.min(2, global.devicePixelRatio || 1);
+      this.viewW = 1280;
+      this.viewH = 720;
       this.floorPattern = null;
     }
 
     resize(width, height) {
       this.dpr = Math.min(2, global.devicePixelRatio || 1);
+      this.viewW = Math.max(320, width);
+      this.viewH = Math.max(360, height);
       this.canvas.width = Math.floor(width * this.dpr);
       this.canvas.height = Math.floor(height * this.dpr);
       this.canvas.style.width = width + 'px';
       this.canvas.style.height = height + 'px';
+    }
+
+    getViewportTransform(engine) {
+      if (!engine || !engine.mp || !engine.mp.active) {
+        return { scale: 1, offX: 0, offY: 0 };
+      }
+      const scale = Math.min(this.viewW / engine.width, this.viewH / engine.height);
+      const offX = (this.viewW - engine.width * scale) * 0.5;
+      const offY = (this.viewH - engine.height * scale) * 0.5;
+      return { scale, offX, offY };
     }
 
     _ensureTextures() {
@@ -35,9 +49,21 @@
       const w = engine.width;
       const h = engine.height;
       const tex = this._ensureTextures();
+      const tf = this.getViewportTransform(engine);
 
       ctx.save();
       ctx.scale(this.dpr, this.dpr);
+      ctx.fillStyle = '#060913';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+      ctx.translate(tf.offX, tf.offY);
+      ctx.scale(tf.scale, tf.scale);
+
+      if (engine.mp && engine.mp.active) {
+        ctx.beginPath();
+        ctx.rect(0, 0, w, h);
+        ctx.clip();
+      }
 
       if (engine.shakeTime > 0) {
         const sx = (Math.random() - 0.5) * engine.shakeMag * 2;
@@ -66,6 +92,21 @@
         this._drawParticles(ctx, engine);
         this._drawFloatingTexts(ctx, engine);
         this._drawReticle(ctx, engine);
+      }
+
+      if (engine.mp && engine.mp.active && engine.mp.roundBanner && engine.state === 'playing') {
+        ctx.save();
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+        ctx.fillRect(w * 0.5 - 220, 96, 440, 48);
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(w * 0.5 - 220, 96, 440, 48);
+        ctx.fillStyle = '#fde047';
+        ctx.font = '900 22px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(engine.mp.roundBanner, w * 0.5, 120);
+        ctx.restore();
       }
 
       if (engine.isTyping && engine.state === 'playing') {
@@ -136,7 +177,10 @@
       ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
       ctx.font = '800 12px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('ВВОД ЗАКЛИНАНИЯ — ВРЕМЯ ЗАМЕДЛЕНО', w * 0.5, h - engine.playBottomMargin - 12);
+      const label = (engine.mp && engine.mp.active)
+        ? 'ВВОД ЗАКЛИНАНИЯ (ОНЛАЙН)'
+        : 'ВВОД ЗАКЛИНАНИЯ — ВРЕМЯ ЗАМЕДЛЕНО';
+      ctx.fillText(label, w * 0.5, h - engine.playBottomMargin - 12);
       ctx.restore();
     }
 
@@ -382,16 +426,37 @@
     }
 
     _drawPlayer(ctx, engine, tex) {
-      const p = engine.player;
-      const bob = Math.sin(engine.time * 5) * 1.5;
+      if (engine.remotePlayer) {
+        this._drawMage(ctx, engine, tex, engine.remotePlayer, false);
+      }
+      if (engine.player) {
+        this._drawMage(ctx, engine, tex, engine.player, true);
+      }
+    }
+
+    _drawMage(ctx, engine, tex, p, isLocal) {
+      const bob = Math.sin(engine.time * 5 + (p.id === 'p2' ? 2 : 0)) * 1.5;
       this._drawShadow(ctx, p.x, p.y, p.radius);
 
       ctx.save();
 
-      const brewing = p.slots.find((s) => s.status === 'brewing');
+      if (p.downed) {
+        ctx.globalAlpha = 0.35;
+      }
+
+      if (engine.mp && engine.mp.active) {
+        ctx.strokeStyle = p.accentColor || (isLocal ? '#38bdf8' : '#e879f9');
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      const brewing = p.slots && p.slots.find((s) => s.status === 'brewing');
       if (brewing) {
-        const ratio = Math.min(1, brewing.brewProgress / brewing.brewTime);
-        ctx.strokeStyle = brewing.spell.color;
+        const ratio = Math.min(1, brewing.brewProgress / Math.max(0.05, brewing.brewTime));
+        const bCol = (brewing.spell && brewing.spell.color) || '#38bdf8';
+        ctx.strokeStyle = bCol;
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 32, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
@@ -409,8 +474,8 @@
       }
 
       // Directional staff sprite
-      const activeSlot = p.slots[p.activeSlot];
-      const staffColor = activeSlot && activeSlot.spell ? activeSlot.spell.color : '#38bdf8';
+      const activeSlot = p.slots && p.slots[p.activeSlot];
+      const staffColor = activeSlot && activeSlot.spell ? activeSlot.spell.color : (p.accentColor || '#38bdf8');
       const staffImg = tex && tex.get('mageStaff');
       ctx.save();
       ctx.translate(p.x, p.y + bob);
@@ -472,7 +537,7 @@
       }
 
       // Orbiting ready-slot sparks
-      const readySlots = p.slots.filter((s) => s.status === 'ready');
+      const readySlots = (p.slots || []).filter((s) => s.status === 'ready');
       for (let i = 0; i < readySlots.length; i++) {
         const s = readySlots[i];
         const a = engine.time * 2.2 + (i * Math.PI * 2) / readySlots.length;
@@ -480,11 +545,29 @@
         const oy = p.y + Math.sin(a) * 30;
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = s.spell.color;
+        ctx.fillStyle = (s.spell && s.spell.color) || '#38bdf8';
         ctx.beginPath();
         ctx.arc(ox, oy, s.index === p.activeSlot ? 5.5 : 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
+      }
+
+      if (engine.mp && engine.mp.active) {
+        const tag = p.downed ? 'ПАЛ' : (isLocal ? 'ТЫ' : (engine.mp.subMode === 'pvp' ? 'СОПЕРНИК' : 'СОЮЗНИК'));
+        ctx.font = '800 10px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = p.downed ? '#f43f5e' : (p.accentColor || '#e2e8f0');
+        ctx.fillText(tag, p.x, p.y - p.radius - 18);
+
+        if (!isLocal) {
+          const bw = 42;
+          const bx = p.x - bw / 2;
+          const by = p.y - p.radius - 13;
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+          ctx.fillRect(bx, by, bw, 5);
+          ctx.fillStyle = engine.mp.subMode === 'pvp' ? '#f43f5e' : '#4ade80';
+          ctx.fillRect(bx, by, bw * Math.max(0, p.hp / Math.max(1, p.maxHp)), 5);
+        }
       }
 
       ctx.restore();
@@ -493,6 +576,7 @@
     _drawEnemies(ctx, engine, tex) {
       for (let i = 0; i < engine.enemies.length; i++) {
         const en = engine.enemies[i];
+        if (en.isPlayerProxy) continue;
         const bob = en.isDummy ? 0 : Math.sin(engine.time * 6 + en.id) * 1.8;
         this._drawShadow(ctx, en.x, en.y, en.radius);
 

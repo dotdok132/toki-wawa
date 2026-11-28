@@ -4,15 +4,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TOKI WAWA — Гримуар Токипоны</title>
-  <link rel="stylesheet" href="styles.css?v=4">
-  <script defer src="js/audio.js?v=4"></script>
-  <script defer src="js/spells.js?v=4"></script>
-  <script defer src="js/entities.js?v=4"></script>
-  <script defer src="js/textures.js?v=4"></script>
-  <script defer src="js/engine.js?v=4"></script>
-  <script defer src="js/renderer.js?v=4"></script>
-  <script defer src="js/ui.js?v=4"></script>
-  <script defer src="js/main.js?v=4"></script>
+  <link rel="stylesheet" href="styles.css?v=6">
+  <script defer src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script defer src="js/audio.js?v=6"></script>
+  <script defer src="js/spells.js?v=6"></script>
+  <script defer src="js/entities.js?v=6"></script>
+  <script defer src="js/textures.js?v=6"></script>
+  <script defer src="js/net.js?v=6"></script>
+  <script defer src="js/engine.js?v=6"></script>
+  <script defer src="js/renderer.js?v=6"></script>
+  <script defer src="js/ui.js?v=6"></script>
+  <script defer src="js/main.js?v=6"></script>
 </head>
 <body>
   <div id="app">
@@ -33,6 +35,7 @@
 
       <div class="hud-group hud-stats">
         <div class="stat-pill"><span class="stat-k">Волна</span><span id="hud-wave" class="stat-v">1</span></div>
+        <div class="stat-pill hidden" id="hud-mp-pill"><span class="stat-k" id="hud-mp-k">MP</span><span id="hud-mp-v" class="stat-v">-</span></div>
       </div>
 
       <div class="hud-group">
@@ -134,7 +137,46 @@
         <div class="modal-actions">
           <button type="button" id="btn-start-arena" class="btn-primary">▶ Начать Арену</button>
           <button type="button" id="btn-start-sandbox" class="btn-secondary">⚗️ Полигон (тренировка)</button>
+          <button type="button" id="btn-open-mp" class="btn-secondary">⚔️ Мультиплеер (2 игрока)</button>
           <button type="button" id="btn-menu-grimoire" class="btn-ghost">📖 lipu nimi (Словарь toki pona)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Multiplayer Lobby -->
+    <div id="modal-mp" class="modal-backdrop hidden">
+      <div class="modal-card mp-modal" role="dialog" aria-modal="true" aria-labelledby="mp-heading">
+        <h2 id="mp-heading">МУЛЬТИПЛЕЕР (ОНЛАЙН / 2 ВКЛАДКИ)</h2>
+        <p class="menu-sub">Играйте по интернету (WebRTC P2P по коду комнаты) или сразу вдвоём в 2 вкладках одного браузера.</p>
+
+        <div class="mp-mode-row">
+          <button type="button" id="mp-mode-coop" class="mp-mode-btn active">🛡 Кооператив (Волны)</button>
+          <button type="button" id="mp-mode-pvp" class="mp-mode-btn">⚔️ Дуэль 1 на 1 (PvP)</button>
+        </div>
+
+        <div class="mp-grid">
+          <div class="mp-panel">
+            <h3>Создать комнату (Хост)</h3>
+            <button type="button" id="btn-mp-host" class="btn-primary">Создать комнату</button>
+            <div class="mp-code-box" id="mp-room-code">-----</div>
+            <div class="mp-btn-row">
+              <button type="button" id="btn-mp-copy" class="btn-secondary hidden">📋 Копировать ссылку</button>
+              <button type="button" id="btn-mp-test-tab" class="btn-ghost hidden">🪟 Открыть 2-ю вкладку</button>
+            </div>
+          </div>
+
+          <div class="mp-panel">
+            <h3>Войти в комнату (Гость)</h3>
+            <input id="mp-join-input" type="text" maxlength="8" autocomplete="off" spellcheck="false"
+              placeholder="Код комнаты (напр. K7P3M)">
+            <button type="button" id="btn-mp-join" class="btn-secondary">Войти в комнату</button>
+          </div>
+        </div>
+
+        <div id="mp-status" class="mp-status">Выберите режим и создайте комнату или введите код.</div>
+
+        <div class="modal-actions">
+          <button type="button" id="btn-mp-back" class="btn-ghost">← Назад в меню</button>
         </div>
       </div>
     </div>
@@ -191,6 +233,7 @@
           <button type="button" id="btn-resume" class="btn-primary">Продолжить [Esc]</button>
           <button type="button" id="btn-pause-grimoire" class="btn-secondary">lipu nimi — Словарь [Tab]</button>
           <button type="button" id="btn-pause-restart" class="btn-secondary">Начать заново</button>
+          <button type="button" id="btn-pause-leave-mp" class="btn-ghost hidden">Выйти из мультиплеера</button>
           <button type="button" id="btn-pause-menu" class="btn-ghost">Главное меню</button>
         </div>
       </div>

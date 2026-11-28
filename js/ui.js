@@ -35,9 +35,21 @@
         liveStats: $('live-stats'),
         deck: $('crafting-deck'),
         modalMenu: $('modal-menu'),
+        modalMp: $('modal-mp'),
         modalGrimoire: $('modal-grimoire'),
         modalPause: $('modal-pause'),
         modalGameover: $('modal-gameover'),
+        hudMpPill: $('hud-mp-pill'),
+        hudMpK: $('hud-mp-k'),
+        hudMpV: $('hud-mp-v'),
+        btnPauseLeaveMp: $('btn-pause-leave-mp'),
+        mpModeCoop: $('mp-mode-coop'),
+        mpModePvp: $('mp-mode-pvp'),
+        mpRoomCode: $('mp-room-code'),
+        btnMpCopy: $('btn-mp-copy'),
+        btnMpTestTab: $('btn-mp-test-tab'),
+        mpJoinInput: $('mp-join-input'),
+        mpStatus: $('mp-status'),
         lexSearch: $('lex-search'),
         lexWords: $('lex-words'),
         lexReactions: $('lex-reactions'),
@@ -67,6 +79,55 @@
 
       bindClick('btn-start-arena', () => e.startGame('arena'));
       bindClick('btn-start-sandbox', () => e.startGame('sandbox'));
+      bindClick('btn-open-mp', () => this.openMpModal(''));
+      bindClick('btn-mp-back', () => {
+        if (Runecaster.Net) Runecaster.Net.disconnect(true);
+        e.state = 'menu';
+        this.syncState('menu');
+      });
+      bindClick('mp-mode-coop', () => {
+        this.mpSelectedMode = 'coop';
+        if (this.els.mpModeCoop) this.els.mpModeCoop.classList.add('active');
+        if (this.els.mpModePvp) this.els.mpModePvp.classList.remove('active');
+      });
+      bindClick('mp-mode-pvp', () => {
+        this.mpSelectedMode = 'pvp';
+        if (this.els.mpModePvp) this.els.mpModePvp.classList.add('active');
+        if (this.els.mpModeCoop) this.els.mpModeCoop.classList.remove('active');
+      });
+      bindClick('btn-mp-host', () => {
+        if (!Runecaster.Net) return;
+        const code = Runecaster.Net.hostRoom(this.mpSelectedMode || 'coop');
+        if (this.els.mpRoomCode) this.els.mpRoomCode.textContent = code;
+        if (this.els.btnMpCopy) this.els.btnMpCopy.classList.remove('hidden');
+        if (this.els.btnMpTestTab) this.els.btnMpTestTab.classList.remove('hidden');
+      });
+      bindClick('btn-mp-copy', () => {
+        if (!Runecaster.Net) return;
+        const url = Runecaster.Net.getInviteUrl() || Runecaster.Net.code;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).catch(() => {});
+        }
+        this.updateMpStatus('waiting', `Ссылка скопирована! Код комнаты: ${Runecaster.Net.code}`);
+      });
+      bindClick('btn-mp-test-tab', () => {
+        if (!Runecaster.Net) return;
+        const url = Runecaster.Net.getInviteUrl();
+        if (url && typeof window.open === 'function') window.open(url, '_blank');
+      });
+      bindClick('btn-mp-join', () => {
+        if (!Runecaster.Net) return;
+        const code = this.els.mpJoinInput ? this.els.mpJoinInput.value : '';
+        Runecaster.Net.joinRoom(code);
+      });
+      if (this.els.mpJoinInput) {
+        this.els.mpJoinInput.addEventListener('keydown', (ev) => {
+          if (ev.code === 'Enter' && Runecaster.Net) {
+            ev.preventDefault();
+            Runecaster.Net.joinRoom(this.els.mpJoinInput.value);
+          }
+        });
+      }
       bindClick('btn-menu-grimoire', () => {
         e.prevStateBeforeGrimoire = 'menu';
         e.state = 'grimoire';
@@ -85,15 +146,28 @@
         e.state = 'grimoire';
         this.syncState('grimoire');
       });
-      bindClick('btn-pause-restart', () => e.startGame(e.mode));
-      bindClick('btn-pause-menu', () => {
-        e.state = 'menu';
-        this.syncState('menu');
+      bindClick('btn-pause-restart', () => {
+        if (e.mp && e.mp.active) e.restartMultiplayerMatch();
+        else e.startGame(e.mode);
       });
-      bindClick('btn-go-retry', () => e.startGame(e.mode));
+      bindClick('btn-pause-leave-mp', () => e.leaveMultiplayer());
+      bindClick('btn-pause-menu', () => {
+        if (e.mp && e.mp.active) e.leaveMultiplayer();
+        else {
+          e.state = 'menu';
+          this.syncState('menu');
+        }
+      });
+      bindClick('btn-go-retry', () => {
+        if (e.mp && e.mp.active) e.restartMultiplayerMatch();
+        else e.startGame(e.mode);
+      });
       bindClick('btn-go-menu', () => {
-        e.state = 'menu';
-        this.syncState('menu');
+        if (e.mp && e.mp.active) e.leaveMultiplayer();
+        else {
+          e.state = 'menu';
+          this.syncState('menu');
+        }
       });
 
       bindClick('btn-mute', () => {
@@ -396,15 +470,23 @@
     }
 
     _applyExamplePhrase(txt) {
-      if (this.els.spellInput) {
-        this.els.spellInput.value = txt;
-        this.updateLivePreview();
-      }
+      this.engine.state = 'playing';
+      this.syncState('playing');
       if (this.engine.mode === 'sandbox') {
-        this.engine.state = 'playing';
-        this.syncState('playing');
         this.engine.submitSpellDescription(txt);
-        if (this.els.spellInput) this.els.spellInput.value = '';
+        if (this.els.spellInput) {
+          this.els.spellInput.value = '';
+          this.updateLivePreview();
+        }
+      } else if (this.els.spellInput) {
+        this.els.spellInput.value = txt;
+        this.engine.setTyping(true);
+        this.updateLivePreview();
+        this.els.spellInput.focus();
+        const len = txt.length;
+        if (typeof this.els.spellInput.setSelectionRange === 'function') {
+          this.els.spellInput.setSelectionRange(len, len);
+        }
       }
     }
 
@@ -435,6 +517,49 @@
       }
     }
 
+    openMpModal(prefillCode = '') {
+      this.mpSelectedMode = this.mpSelectedMode || 'coop';
+      if (this.els.mpRoomCode) this.els.mpRoomCode.textContent = '-----';
+      if (this.els.btnMpCopy) this.els.btnMpCopy.classList.add('hidden');
+      if (this.els.btnMpTestTab) this.els.btnMpTestTab.classList.add('hidden');
+      if (this.els.mpJoinInput) {
+        this.els.mpJoinInput.value = String(prefillCode || '').toUpperCase();
+      }
+      this.updateMpStatus('idle', prefillCode ? 'Нажмите «Войти в комнату» для подключения.' : '');
+      this.engine.state = 'mp_lobby';
+      this.syncState('mp_lobby');
+    }
+
+    updateMpStatus(status, msg = '') {
+      if (!this.els.mpStatus) return;
+      const labels = {
+        idle: 'Выберите режим и создайте комнату или введите код.',
+        creating: 'Создание комнаты…',
+        waiting: `Ожидание второго игрока… Код: ${Runecaster.Net ? Runecaster.Net.code : ''}`,
+        connecting: 'Подключение к комнате…',
+        connected: 'Подключено! Запуск игры…',
+        disconnected: 'Соединение разорвано.',
+        error: 'Ошибка подключения.',
+      };
+      this.els.mpStatus.textContent = msg || labels[status] || '';
+      this.els.mpStatus.classList.toggle('error', status === 'error' || status === 'disconnected');
+    }
+
+    onMpConnected(role, subMode, code) {
+      this.engine.startMultiplayer(role, subMode, code);
+      this.syncState('playing');
+    }
+
+    onMpDisconnected() {
+      if (this.engine.mp && this.engine.mp.active) {
+        this.engine.leaveMultiplayer();
+        this.openMpModal('');
+        this.updateMpStatus('disconnected', 'Второй игрок отключился.');
+      } else {
+        this.updateMpStatus('disconnected', 'Соединение разорвано.');
+      }
+    }
+
     syncState(state) {
       const e = this.engine;
       const setModal = (el, open) => {
@@ -442,9 +567,17 @@
       };
 
       setModal(this.els.modalMenu, state === 'menu');
+      setModal(this.els.modalMp, state === 'mp_lobby');
       setModal(this.els.modalGrimoire, state === 'grimoire');
       setModal(this.els.modalPause, state === 'paused');
       setModal(this.els.modalGameover, state === 'gameover');
+
+      if (this.els.btnPauseLeaveMp) {
+        this.els.btnPauseLeaveMp.classList.toggle('hidden', !(e.mp && e.mp.active));
+      }
+      if (this.els.hudMpPill) {
+        this.els.hudMpPill.classList.toggle('hidden', !(e.mp && e.mp.active && state === 'playing'));
+      }
 
       if (state === 'grimoire' && this.els.lexSearch) {
         setTimeout(() => this.els.lexSearch.focus(), 30);
@@ -473,14 +606,31 @@
       this.els.manaFill.style.width = infMana ? '100%' : `${Math.max(0, (p.mana / p.maxMana) * 100)}%`;
       this.els.manaText.textContent = infMana ? '∞' : `${Math.floor(p.mana)} / ${p.maxMana}`;
 
-      this.els.wave.textContent = e.mode === 'sandbox' ? 'Полигон' : `${e.wave}`;
+      if (e.mp && e.mp.active) {
+        this.els.wave.textContent = e.mp.subMode === 'pvp' ? 'Дуэль PvP' : `Кооп · ${e.wave}`;
+        if (this.els.hudMpPill && this.els.hudMpK && this.els.hudMpV) {
+          this.els.hudMpPill.classList.remove('hidden');
+          if (e.mp.subMode === 'pvp') {
+            this.els.hudMpK.textContent = 'Счёт PvP';
+            this.els.hudMpV.textContent = `${e.mp.scores.p1} : ${e.mp.scores.p2}`;
+          } else {
+            const ally = e.remotePlayer;
+            this.els.hudMpK.textContent = 'Союзник';
+            this.els.hudMpV.textContent = ally ? (ally.downed ? 'ПАЛ' : `${Math.ceil(ally.hp)} HP`) : '-';
+          }
+        }
+      } else {
+        this.els.wave.textContent = e.mode === 'sandbox' ? 'Полигон' : `${e.wave}`;
+        if (this.els.hudMpPill) this.els.hudMpPill.classList.add('hidden');
+      }
 
       if (this.els.deck) {
         this.els.deck.classList.toggle('typing-focus', e.isTyping);
       }
 
       if (this.els.waveBanner) {
-        const showBanner = e.mode === 'arena' && e.waveDirector.waveBannerTimer > 0 && e.state === 'playing';
+        const isWaveMode = e.mode === 'arena' || (e.mp && e.mp.active && e.mp.subMode === 'coop');
+        const showBanner = isWaveMode && e.waveDirector.waveBannerTimer > 0 && e.state === 'playing';
         this.els.waveBanner.classList.toggle('hidden', !showBanner);
         if (showBanner) {
           this.els.waveBanner.textContent = e.wave % 3 === 0 ? `ВОЛНА ${e.wave} — БОСС!` : `ВОЛНА ${e.wave}`;

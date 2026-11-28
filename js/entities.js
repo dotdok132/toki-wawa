@@ -129,7 +129,7 @@
       split: Boolean(opts.split),
       chainJumps: opts.chainJumps || 0,
       spellRef: opts.spellRef || null,
-      hitIds: new Set(),
+      hitIds: opts.hitIds ? new Set(opts.hitIds) : new Set(),
       trail: [],
       isShard: Boolean(opts.isShard),
       reflected: Boolean(opts.reflected),
