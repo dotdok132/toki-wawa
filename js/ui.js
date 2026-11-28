@@ -267,15 +267,21 @@
       }
 
       if (!trimmed) {
+        if (this.els.deck) this.els.deck.classList.remove('danger-preview');
         this.els.liveTags.innerHTML = '<span class="tag-hint">toki pona: 1-е слово = форма, дальше = свойства (sike seli suli · lupa pimeja · tawa ala)</span>';
         this.els.liveStats.textContent = '';
         return;
       }
 
       const preview = Runecaster.Spells.compileSpell(trimmed);
+      const isMajorErr = preview.valid && preview.backfire && preview.backfire.severity === 'major';
+      const isDanger = !preview.valid || preview.selfHarm || isMajorErr;
+      if (this.els.deck) this.els.deck.classList.toggle('danger-preview', Boolean(isDanger));
+
       if (!preview.valid) {
-        this.els.liveTags.innerHTML = `<span class="tag-err">Слова не распознаны как toki pona — открой [Tab] Словарь</span>`;
-        this.els.liveStats.textContent = '';
+        const badList = preview.unknownWords && preview.unknownWords.length ? preview.unknownWords.join(', ') : trimmed;
+        this.els.liveTags.innerHTML = `<span class="tag-danger">☠ Неизвестно (${badList}) — Enter = ОТДАЧА ПО СЕБЕ!</span>`;
+        this.els.liveStats.textContent = '☠ СРЫВ: -18 HP';
         return;
       }
 
@@ -293,15 +299,26 @@
         })
         .join('');
 
-      if (preview.unknownWords && preview.unknownWords.length > 0) {
-        chips += `<span class="tag-err">? ${preview.unknownWords.join(', ')}</span>`;
+      if (preview.selfHarm) {
+        chips += `<span class="tag-danger">☠ ФРЕНДЛИ ФАЕР: ${preview.selfHarmReason}</span>`;
+      }
+      if (isMajorErr) {
+        chips += `<span class="tag-danger">☠ ОШИБКА: ${preview.backfire.reasons[0]} → ФРЕНДЛИ ФАЕР!</span>`;
+      } else if (preview.backfire && preview.backfire.severity === 'minor') {
+        chips += `<span class="tag-warn">⚠ ${preview.backfire.reasons[0]} (отдача)</span>`;
       }
 
       this.els.liveTags.innerHTML = chips;
-      const stepLabel = preview.stepCount > 1 ? ` · ${preview.stepCount} шага` : '';
+      const stepWord = preview.stepCount % 10 === 1 && preview.stepCount % 100 !== 11
+        ? 'шаг'
+        : preview.stepCount % 10 >= 2 && preview.stepCount % 10 <= 4 && (preview.stepCount % 100 < 10 || preview.stepCount % 100 >= 20)
+          ? 'шага'
+          : 'шагов';
+      const stepLabel = preview.stepCount > 1 ? ` · ${preview.stepCount} ${stepWord}` : '';
       const isGlobal = (preview.steps && preview.steps.some((st) => st.modifiers && st.modifiers.global)) || (preview.modifiers && preview.modifiers.global);
       const globalLabel = isGlobal ? ' · ВСЯ АРЕНА' : '';
-      this.els.liveStats.textContent = `Урон ${preview.damage} · ${preview.brewTime.toFixed(1)}с · ${preview.charges} зар. · ${preview.manaCost}м${stepLabel}${globalLabel}`;
+      const dangerLabel = preview.selfHarm ? ' · ☠ ПО СЕБЕ' : isMajorErr ? ' · ☠ СРЫВ' : '';
+      this.els.liveStats.textContent = `Урон ${preview.damage} · ${preview.brewTime.toFixed(1)}с · ${preview.charges} зар. · ${preview.manaCost}м${stepLabel}${globalLabel}${dangerLabel}`;
     }
 
     _renderWordsGrid(query) {
@@ -464,11 +481,15 @@
           barEl.style.background = slot.spell.color;
           barEl.style.width = `${Math.min(100, (slot.brewProgress / slot.brewTime) * 100)}%`;
         } else {
-          card.style.borderColor = slot.spell.color;
+          const slotMajor = slot.spell.backfire && slot.spell.backfire.severity === 'major';
+          const slotDanger = slot.spell.selfHarm || slotMajor;
+          const borderCol = slotDanger ? '#f43f5e' : slot.spell.color;
+          card.style.borderColor = borderCol;
           nameEl.textContent = slot.spell.displayName;
-          nameEl.style.color = slot.spell.color;
-          metaEl.textContent = `${slot.charges}/${slot.maxCharges} зар. · ${slot.spell.manaCost}м`;
-          barEl.style.background = slot.spell.color;
+          nameEl.style.color = borderCol;
+          const dangerTag = slot.spell.selfHarm ? ' · ☠ ФРЕНДЛИ ФАЕР' : slotMajor ? ' · ☠ СРЫВ' : '';
+          metaEl.textContent = `${slot.charges}/${slot.maxCharges} зар. · ${slot.spell.manaCost}м${dangerTag}`;
+          barEl.style.background = borderCol;
           barEl.style.width = '100%';
         }
       }

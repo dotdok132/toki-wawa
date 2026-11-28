@@ -390,6 +390,123 @@
 
   const CREATION_VERBS = new Set(['pana', 'pali', 'wile', 'jo', 'sitelen', 'open', 'toki']);
 
+  const HARMFUL_SELF_VERBS = new Set([
+    'moli', 'seli', 'lete', 'pakala', 'utala', 'kipisi', 'wawa', 'pimeja', 'lupa',
+    'jaki', 'soko', 'ike', 'anpa', 'lape', 'pini', 'kiwen', 'monsuta', 'weka',
+    'pilin', 'kalama', 'lanpan', 'moku', 'poki', 'nena', 'mun', 'sewi', 'telo', 'kon',
+  ]);
+  const HARMFUL_SELF_NEGATIONS = new Set([
+    'tawa', 'awen', 'pona', 'wawa', 'suno', 'pilin', 'lukin', 'kama', 'kon', 'kalama', 'tenpo', 'kiwen',
+  ]);
+
+  function isHarmfulOnSelf(predHead) {
+    if (!predHead) return false;
+    const w = predHead.entry.word;
+    return predHead.negated ? HARMFUL_SELF_NEGATIONS.has(w) : HARMFUL_SELF_VERBS.has(w);
+  }
+
+  function validateTokiGrammar(resolved, unknownWords) {
+    const reasons = [];
+    let hasMajor = false;
+    let hasMinor = false;
+
+    if (unknownWords.length > 0) {
+      hasMajor = true;
+      reasons.push(`Неизвестные слова: ${unknownWords.join(', ')}`);
+    }
+
+    const typos = resolved.filter((t) => t.corrected);
+    if (typos.length > 0) {
+      hasMinor = true;
+      reasons.push(`Опечатка: ${typos.map((t) => `${t.raw}→${t.entry.word}`).join(', ')}`);
+    }
+
+    const rawWords = resolved.map((t) => t.entry.word);
+    if (rawWords.length > 0) {
+      if (rawWords[0] === 'la' || rawWords[rawWords.length - 1] === 'la') {
+        hasMajor = true;
+        reasons.push('Сломанный контекст «la»');
+      } else {
+        for (let i = 1; i < rawWords.length; i++) {
+          if (rawWords[i] === 'la' && rawWords[i - 1] === 'la') {
+            hasMajor = true;
+            reasons.push('Сломанный контекст «la»');
+            break;
+          }
+        }
+      }
+    }
+
+    // Split into `la` segments for clause-level grammar checks
+    const segments = [];
+    let curSeg = [];
+    for (let i = 0; i < rawWords.length; i++) {
+      if (rawWords[i] === 'la') {
+        if (curSeg.length > 0) segments.push(curSeg);
+        curSeg = [];
+      } else {
+        curSeg.push(rawWords[i]);
+      }
+    }
+    if (curSeg.length > 0) segments.push(curSeg);
+
+    const PURE_PARTICLES = new Set(['e', 'li', 'pi', 'o', 'la', 'en']);
+    const LEADING_INVALID = new Set(['e', 'li', 'pi', 'en']);
+    const TRAILING_INVALID = new Set(['e', 'li', 'pi', 'en', 'o', 'kepeken']);
+    const DUP_PARTICLES = new Set(['e', 'li', 'pi', 'en', 'o', 'ala']);
+    const PI_BOUNDARIES = new Set(['e', 'li', 'o', 'la', 'pi', 'kepeken', 'lon', 'tan']);
+
+    for (let s = 0; s < segments.length; s++) {
+      const seg = segments[s];
+      if (seg.every((w) => PURE_PARTICLES.has(w))) {
+        hasMajor = true;
+        reasons.push('Одни частицы без смысла');
+        continue;
+      }
+      if (LEADING_INVALID.has(seg[0])) {
+        hasMajor = true;
+        reasons.push(`Нельзя начинать с «${seg[0]}»`);
+      }
+      if (TRAILING_INVALID.has(seg[seg.length - 1])) {
+        hasMajor = true;
+        reasons.push(`Обрыв на частице «${seg[seg.length - 1]}»`);
+      }
+      if (seg.length >= 2 && (seg[0] === 'mi' || seg[0] === 'sina') && seg[1] === 'li') {
+        hasMajor = true;
+        reasons.push(`После «${seg[0]}» не ставится «li»`);
+      }
+      for (let i = 1; i < seg.length; i++) {
+        if (DUP_PARTICLES.has(seg[i]) && seg[i] === seg[i - 1]) {
+          hasMajor = true;
+          reasons.push(`Повтор частицы «${seg[i]} ${seg[i]}»`);
+        }
+        if (i >= 2 && seg[i] === seg[i - 1] && seg[i] === seg[i - 2]) {
+          hasMajor = true;
+          reasons.push(`Перегрузка: «${seg[i]}» x3`);
+        }
+      }
+      for (let i = 0; i < seg.length; i++) {
+        if (seg[i] !== 'pi') continue;
+        let countAfter = 0;
+        for (let k = i + 1; k < seg.length; k++) {
+          if (PI_BOUNDARIES.has(seg[k])) break;
+          countAfter++;
+        }
+        if (countAfter < 2) {
+          hasMajor = true;
+          reasons.push('После «pi» нужно 2+ слова');
+          break;
+        }
+      }
+    }
+
+    const deduped = Array.from(new Set(reasons));
+    return {
+      severity: hasMajor ? 'major' : hasMinor ? 'minor' : 'none',
+      reasons: deduped,
+    };
+  }
+
   function groupNegations(resolved) {
     const grouped = [];
     for (let i = 0; i < resolved.length; i++) {
@@ -552,6 +669,8 @@
     let extraCount = 0;
     let piIntensify = false;
     let selfTarget = false;
+    let selfHarm = false;
+    let selfHarmReason = '';
     const tags = [];
 
     const addEl = (elId) => {
@@ -843,9 +962,9 @@
         } else {
           tags.push({
             word: targetLabel,
-            ru: 'Цель: на себя',
+            ru: selfHarm ? 'Цель: ПО СЕБЕ!' : 'Цель: на себя',
             role: 'mod',
-            color: '#4ade80',
+            color: selfHarm ? '#f43f5e' : '#4ade80',
             svg: getGlyphSvg('mi'),
           });
         }
@@ -859,12 +978,7 @@
         }
       };
 
-      if (isSubjectFirst) {
-        pushTargetTag();
-        pushSepTag();
-      }
-
-      if (targetKind === 'enemy' && predHead) {
+      const applyAggressivePredicate = (keepForm) => {
         const tSpec = TRANSITIVE_ON_ENEMY[predWord];
         if (predHead.negated && ALA_INVERSIONS[predWord]) {
           const inv = ALA_INVERSIONS[predWord];
@@ -875,7 +989,7 @@
             word: `${predWord} ala`,
             ru: inv.note,
             role: 'head',
-            color: inv.el && ELEMENTS[inv.el] ? ELEMENTS[inv.el].color : '#38bdf8',
+            color: selfHarm ? '#f43f5e' : (inv.el && ELEMENTS[inv.el] ? ELEMENTS[inv.el].color : '#38bdf8'),
             svg: getGlyphSvg(predWord),
           });
         } else if (tSpec) {
@@ -886,21 +1000,38 @@
             word: predWord,
             ru: tSpec.note,
             role: 'head',
-            color: tSpec.el && ELEMENTS[tSpec.el] ? ELEMENTS[tSpec.el].color : '#38bdf8',
+            color: selfHarm ? '#f43f5e' : (tSpec.el && ELEMENTS[tSpec.el] ? ELEMENTS[tSpec.el].color : '#38bdf8'),
             svg: getGlyphSvg(predWord),
           });
         } else {
           applyHeadToken(predHead);
-          if (!isSubjectFirst || form === 'projectile' || form === 'blink') {
+          if (!keepForm || form === 'projectile' || form === 'blink') {
             form = 'blast';
           }
         }
         if (predRest.length > 0) applyModifierSequence(predRest);
+      };
+
+      if (targetKind === 'self' && predHead && isHarmfulOnSelf(predHead)) {
+        selfHarm = true;
+        selfHarmReason = `${predWord}${predHead.hasAlaAfter ? ' ala' : ''} → по себе`;
+      }
+
+      if (isSubjectFirst) {
+        pushTargetTag();
+        pushSepTag();
+      }
+
+      if (targetKind === 'enemy' && predHead) {
+        applyAggressivePredicate(isSubjectFirst);
       } else if (targetKind === 'self' && predHead) {
-        if (predWord === 'tawa' && !predHead.negated) {
+        if (selfHarm) {
+          applyAggressivePredicate(isSubjectFirst);
+        } else if (predWord === 'tawa' && !predHead.negated) {
           form = 'blink';
           addMods(['fast']);
           tags.push({ word: 'tawa', ru: 'переместить себя', role: 'head', color: '#38bdf8', svg: getGlyphSvg('tawa') });
+          if (predRest.length > 0) applyModifierSequence(predRest);
         } else {
           applyHeadToken(predHead);
           form = 'shield';
@@ -908,8 +1039,8 @@
             addEl('light');
             addMods(['vampiric']);
           }
+          if (predRest.length > 0) applyModifierSequence(predRest);
         }
-        if (predRest.length > 0) applyModifierSequence(predRest);
       }
 
       if (!isSubjectFirst) {
@@ -1019,6 +1150,30 @@
         }
       }
 
+      if (!handledClause && grouped.length >= 2 && grouped[0].entry.word === 'mi' && !grouped[0].negated) {
+        const subjTokens = [grouped[0]];
+        const afterMi = grouped.slice(1);
+        let prepStart = afterMi.length;
+        for (let i = 1; i < afterMi.length; i++) {
+          if (PREPOSITIONS.has(afterMi[i].entry.word) && !afterMi[i].negated) {
+            prepStart = i;
+            break;
+          }
+        }
+        const predTokens = afterMi.slice(0, prepStart);
+        const prepTokens = afterMi.slice(prepStart);
+        const predHead = predTokens.find((t) => !['o', 'li', 'pi'].includes(t.entry.word)) || predTokens[0];
+        if (
+          predHead &&
+          (isHarmfulOnSelf(predHead) ||
+            predHead.entry.word === 'tawa' ||
+            ['awen', 'pona', 'len', 'misikeke', 'moli', 'pakala', 'ike', 'jaki'].includes(predHead.entry.word))
+        ) {
+          applyTargetPredicate('self', predTokens, subjTokens, null, prepTokens, true);
+          handledClause = true;
+        }
+      }
+
       if (!handledClause) {
         // Intransitive clause (`sike pi seli mute`, `tawa`, `sike seli tan sewi`, etc.)
         let headIdx = -1;
@@ -1067,6 +1222,8 @@
       rawCount,
       tags,
       piIntensify,
+      selfHarm,
+      selfHarmReason,
     };
   }
 
@@ -1078,7 +1235,13 @@
       .trim();
 
     if (!cleaned) {
-      return { valid: false, steps: [], tags: [], unknownWords: [] };
+      return {
+        valid: false,
+        steps: [],
+        tags: [],
+        unknownWords: [],
+        backfire: { severity: 'none', reasons: [] },
+      };
     }
 
     const rawTokens = cleaned.split(' ');
@@ -1097,9 +1260,19 @@
     }
 
     if (resolved.length === 0) {
-      return { valid: false, steps: [], tags: [], unknownWords };
+      return {
+        valid: false,
+        steps: [],
+        tags: [],
+        unknownWords,
+        backfire: {
+          severity: 'gibberish',
+          reasons: [`Неизвестные слова: ${unknownWords.length ? unknownWords.join(', ') : cleaned}`],
+        },
+      };
     }
 
+    const backfire = validateTokiGrammar(resolved, unknownWords);
     const grouped = groupNegations(resolved);
 
     // Split on `la` (`[Context] la [Main]`)
@@ -1120,9 +1293,7 @@
     for (let c = 0; c < activeClauses.length; c++) {
       const subClauses = expandMultiPredicateClause(activeClauses[c]);
       for (let s = 0; s < subClauses.length; s++) {
-        if (expandedTokenClauses.length < 3) {
-          expandedTokenClauses.push(subClauses[s]);
-        }
+        expandedTokenClauses.push(subClauses[s]);
       }
     }
 
@@ -1163,6 +1334,9 @@
       tags: combinedTags,
       unknownWords,
       piIntensify: first.piIntensify,
+      backfire,
+      selfHarm: parsedSteps.some((st) => st.selfHarm),
+      selfHarmReason: (parsedSteps.find((st) => st.selfHarm) || {}).selfHarmReason || '',
     };
   }
 
@@ -1263,6 +1437,8 @@
       manaCost,
       brewTime,
       cooldown,
+      selfHarm: Boolean(parsedStep.selfHarm),
+      selfHarmReason: parsedStep.selfHarmReason || '',
     };
   }
 
@@ -1270,7 +1446,15 @@
     const cleanRaw = String(rawText || '').trim();
     const parsed = parseTokiPona(cleanRaw);
     if (!parsed.valid) {
-      return { valid: false, rawText: cleanRaw, tags: [], unknownWords: parsed.unknownWords };
+      return {
+        valid: false,
+        rawText: cleanRaw,
+        tags: [],
+        unknownWords: parsed.unknownWords,
+        backfire: parsed.backfire || { severity: 'none', reasons: [] },
+        selfHarm: false,
+        selfHarmReason: '',
+      };
     }
 
     const compiledSteps = parsed.steps.map((st) => compileStep(st));
@@ -1289,6 +1473,7 @@
     const charges = Math.max(1, minCharges);
     const manaCost = Math.max(4, Math.min(48, Math.round(totalMana)));
     const displayName = cleanRaw.length > 34 ? cleanRaw.slice(0, 32) + '…' : cleanRaw;
+    const harmStep = compiledSteps.find((st) => st.selfHarm);
 
     return {
       valid: true,
@@ -1300,6 +1485,9 @@
       stepCount: compiledSteps.length,
       tags: parsed.tags,
       unknownWords: parsed.unknownWords,
+      backfire: parsed.backfire || { severity: 'none', reasons: [] },
+      selfHarm: Boolean(harmStep),
+      selfHarmReason: harmStep ? harmStep.selfHarmReason : '',
       charges,
       maxCharges: charges,
       manaCost,

@@ -129,6 +129,14 @@
         shieldReflect: false,
         shieldColor: '#67e8f9',
         typingSlowScale: 0.2,
+        selfBurn: 0,
+        selfPoison: 0,
+        selfFreeze: 0,
+        selfSlow: 0,
+        selfStun: 0,
+        knockVx: 0,
+        knockVy: 0,
+        hurtFlash: 0,
       };
 
       const starter = Runecaster.Spells.compileSpell('sike seli');
@@ -304,8 +312,8 @@
 
       const spell = Runecaster.Spells.compileSpell(text);
       if (!spell.valid) {
-        Runecaster.Audio.playCooldownFail();
-        this._addFloatingText(p.x, p.y - 38, 'Пиши на toki pona! [Tab — словарь]', '#f43f5e', 0.95);
+        const reason = (spell.backfire && spell.backfire.reasons[0]) || 'Неизвестные слова';
+        this._triggerFriendlyFire(null, reason, 'gibberish');
         this.setTyping(false);
         if (this.onRequestBlurInput) this.onRequestBlurInput();
         return null;
@@ -475,41 +483,52 @@
       const angle = Math.atan2(this.pointer.y - p.y, this.pointer.x - p.x);
       p.aimAngle = angle;
 
-      if (spell.modifiers.invuln) {
-        p.invulnTimer = Math.max(p.invulnTimer, 1.8);
-        this._addFloatingText(p.x, p.y - 44, 'НЕУЯЗВИМОСТЬ!', '#fef08a', 1.0);
+      if (spell.backfire && spell.backfire.severity === 'major') {
+        Runecaster.Audio.playCast(spell);
+        this._triggerFriendlyFire(spell, spell.backfire.reasons[0], 'major');
+      } else {
+        let castMult = 1.0;
+        if (spell.backfire && spell.backfire.severity === 'minor') {
+          this._triggerFriendlyFire(spell, spell.backfire.reasons[0], 'minor');
+          castMult = 0.75;
+        }
+
+        const steps = spell.steps && spell.steps.length ? spell.steps : [spell];
+        if (spell.modifiers.invuln && !steps[0].selfHarm) {
+          p.invulnTimer = Math.max(p.invulnTimer, 1.8);
+          this._addFloatingText(p.x, p.y - 44, 'НЕУЯЗВИМОСТЬ!', '#fef08a', 1.0);
+        }
+
+        this._executeSpell(steps[0], p.x, p.y, this.pointer.x, this.pointer.y, castMult, false);
+
+        for (let s = 1; s < steps.length; s++) {
+          this.pendingEchoes.push({
+            delay: s * 0.34,
+            spell: steps[s],
+            ox: p.x,
+            oy: p.y,
+            tx: this.pointer.x,
+            ty: this.pointer.y,
+            mult: castMult,
+            playSound: true,
+          });
+        }
+
+        if (spell.modifiers.echo && !steps[0].selfHarm) {
+          this.pendingEchoes.push({
+            delay: 0.25 + (steps.length - 1) * 0.34,
+            spell: steps[0],
+            ox: p.x,
+            oy: p.y,
+            tx: this.pointer.x,
+            ty: this.pointer.y,
+            mult: 0.65 * castMult,
+            playSound: false,
+          });
+        }
+
+        Runecaster.Audio.playCast(spell);
       }
-
-      const steps = spell.steps && spell.steps.length ? spell.steps : [spell];
-      this._executeSpell(steps[0], p.x, p.y, this.pointer.x, this.pointer.y, 1.0, false);
-
-      for (let s = 1; s < steps.length; s++) {
-        this.pendingEchoes.push({
-          delay: s * 0.34,
-          spell: steps[s],
-          ox: p.x,
-          oy: p.y,
-          tx: this.pointer.x,
-          ty: this.pointer.y,
-          mult: 1.0,
-          playSound: true,
-        });
-      }
-
-      if (spell.modifiers.echo) {
-        this.pendingEchoes.push({
-          delay: 0.25 + (steps.length - 1) * 0.34,
-          spell: steps[0],
-          ox: p.x,
-          oy: p.y,
-          tx: this.pointer.x,
-          ty: this.pointer.y,
-          mult: 0.65,
-          playSound: false,
-        });
-      }
-
-      Runecaster.Audio.playCast(spell);
 
       if (slot.charges <= 0) {
         p.slots[slotIdx] = this._createEmptySlot(slotIdx);
@@ -519,6 +538,10 @@
     }
 
     _executeSpell(spell, ox, oy, tx, ty, mult, isEcho) {
+      if (spell.selfHarm) {
+        this._executeSelfHarmSpell(spell, mult);
+        return;
+      }
       const p = this.player;
       const angle = Math.atan2(ty - oy, tx - ox);
       const cx = this._clampX(tx);
@@ -1690,16 +1713,49 @@
 
       if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
       if (p.shieldTimer > 0) p.shieldTimer = Math.max(0, p.shieldTimer - simDt);
+      if (p.hurtFlash > 0) p.hurtFlash = Math.max(0, p.hurtFlash - dt);
+      if (p.selfFreeze > 0) p.selfFreeze = Math.max(0, p.selfFreeze - dt);
+      if (p.selfStun > 0) p.selfStun = Math.max(0, p.selfStun - dt);
+      if (p.selfSlow > 0) p.selfSlow = Math.max(0, p.selfSlow - dt);
+
+      if (p.selfBurn > 0) {
+        p.selfBurn = Math.max(0, p.selfBurn - dt);
+        p.hp = Math.max(0, p.hp - 8 * dt);
+        if (Math.random() < 0.35) this._spawnBurst(p.x, p.y, '#ff5722', 1, 70);
+      }
+      if (p.selfPoison > 0) {
+        p.selfPoison = Math.max(0, p.selfPoison - dt);
+        p.hp = Math.max(0, p.hp - 6 * dt);
+        if (Math.random() < 0.35) this._spawnBurst(p.x, p.y, '#4ade80', 1, 60);
+      }
+      if (p.hp <= 0) {
+        this._checkPlayerDeath();
+        return;
+      }
+
+      if (Math.abs(p.knockVx) > 1 || Math.abs(p.knockVy) > 1) {
+        p.x = this._clampX(p.x + p.knockVx * dt);
+        p.y = this._clampY(p.y + p.knockVy * dt);
+        const decay = Math.pow(0.04, dt);
+        p.knockVx *= decay;
+        p.knockVy *= decay;
+      }
 
       p.mana = Math.min(p.maxMana, p.mana + p.manaRegen * dt);
       p.aimAngle = Math.atan2(this.pointer.y - p.y, this.pointer.x - p.x);
 
+      if (p.selfFreeze > 0 || p.selfStun > 0) {
+        p.hasMoveTarget = false;
+        return;
+      }
+
+      const moveSpeed = p.selfSlow > 0 ? p.speed * 0.45 : p.speed;
       const mx = (this.moveKeys.right ? 1 : 0) - (this.moveKeys.left ? 1 : 0);
       const my = (this.moveKeys.down ? 1 : 0) - (this.moveKeys.up ? 1 : 0);
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my);
-        p.x = this._clampX(p.x + (mx / len) * p.speed * dt);
-        p.y = this._clampY(p.y + (my / len) * p.speed * dt);
+        p.x = this._clampX(p.x + (mx / len) * moveSpeed * dt);
+        p.y = this._clampY(p.y + (my / len) * moveSpeed * dt);
         p.hasMoveTarget = false;
       } else {
         if (this.pointer.rmbDown) {
@@ -1714,7 +1770,7 @@
           if (dist <= 6) {
             p.hasMoveTarget = false;
           } else {
-            const step = Math.min(dist, p.speed * dt);
+            const step = Math.min(dist, moveSpeed * dt);
             p.x = this._clampX(p.x + (dx / dist) * step);
             p.y = this._clampY(p.y + (dy / dist) * step);
           }
@@ -2324,9 +2380,36 @@
       }
     }
 
-    _damagePlayer(amount) {
+    _checkPlayerDeath() {
       const p = this.player;
-      if (!p || p.invulnTimer > 0) return;
+      if (!p || p.hp > 0) return;
+      if (this.mode === 'sandbox') {
+        p.hp = p.maxHp;
+        this._addFloatingText(p.x, p.y - 46, 'БЕССМЕРТИЕ ПОЛИГОНА', '#4ade80', 1.1);
+      } else {
+        this.setTyping(false);
+        if (this.onRequestBlurInput) this.onRequestBlurInput();
+        this.state = 'gameover';
+        if (this.onStateChange) this.onStateChange(this.state);
+      }
+    }
+
+    _damagePlayer(amount, opts = {}) {
+      const p = this.player;
+      if (!p) return;
+
+      if (opts.isFriendlyFire) {
+        p.hp = Math.max(0, p.hp - amount);
+        p.hurtFlash = 0.28;
+        this.addShake(10, 0.25);
+        this._addFloatingText(p.x, p.y - 34, `${opts.label || 'ФРЕНДЛИ ФАЕР!'} -${amount}`, '#f43f5e', 1.15);
+        this._spawnBurst(p.x, p.y, '#f43f5e', 16, 180);
+        Runecaster.Audio.playHurt();
+        this._checkPlayerDeath();
+        return;
+      }
+
+      if (p.invulnTimer > 0) return;
 
       if (p.shieldTimer > 0 && p.shieldCharges > 0) {
         p.shieldCharges--;
@@ -2340,21 +2423,100 @@
 
       p.hp = Math.max(0, p.hp - amount);
       p.invulnTimer = 0.65;
+      p.hurtFlash = 0.2;
       this.addShake(8, 0.2);
       this._addFloatingText(p.x, p.y - 34, `-${amount}`, '#f43f5e', 1.15);
       Runecaster.Audio.playHurt();
+      this._checkPlayerDeath();
+    }
 
-      if (p.hp <= 0) {
-        if (this.mode === 'sandbox') {
-          p.hp = p.maxHp;
-          this._addFloatingText(p.x, p.y - 46, 'БЕССМЕРТИЕ ПОЛИГОНА', '#4ade80', 1.1);
-        } else {
-          this.setTyping(false);
-          if (this.onRequestBlurInput) this.onRequestBlurInput();
-          this.state = 'gameover';
-          if (this.onStateChange) this.onStateChange(this.state);
-        }
+    _applyPlayerSelfDebuffs(spell, isMajorBackfire) {
+      const p = this.player;
+      if (!p || !spell) return;
+      const mods = spell.modifiers || {};
+      const els = spell.elements || [];
+
+      if (mods.burn || els.includes('fire')) {
+        p.selfBurn = Math.max(p.selfBurn, 3.0);
+        this._addFloatingText(p.x, p.y - 52, 'ГОРИШЬ!', '#ff5722', 0.95, -40);
       }
+      if (mods.freeze || els.includes('ice')) {
+        p.selfFreeze = Math.max(p.selfFreeze, 1.5);
+        this._addFloatingText(p.x, p.y - 52, 'ЗАМОРОЖЕН!', '#38bdf8', 0.95, -40);
+      }
+      if (mods.poison_mod || els.includes('poison')) {
+        p.selfPoison = Math.max(p.selfPoison, 3.5);
+        this._addFloatingText(p.x, p.y - 52, 'ОТРАВЛЕН!', '#4ade80', 0.95, -40);
+      }
+      if (mods.stun || els.includes('lightning') || els.includes('earth') || els.includes('sound')) {
+        p.selfStun = Math.max(p.selfStun, 0.95);
+        this._addFloatingText(p.x, p.y - 52, 'ОГЛУШЁН!', '#facc15', 0.95, -40);
+      }
+      if (mods.slow || els.includes('time') || els.includes('nature') || isMajorBackfire) {
+        p.selfSlow = Math.max(p.selfSlow, 1.6);
+      }
+      if (mods.push || mods.banish || mods.explosive || els.includes('wind')) {
+        p.knockVx -= Math.cos(p.aimAngle) * 420;
+        p.knockVy -= Math.sin(p.aimAngle) * 420;
+      }
+    }
+
+    _triggerFriendlyFire(spell, reason, severity) {
+      const p = this.player;
+      if (!p) return;
+
+      if (severity === 'gibberish') {
+        if (this.mode !== 'sandbox') p.mana = Math.max(0, p.mana - 12);
+        p.selfSlow = Math.max(p.selfSlow, 1.2);
+        this.waves.push({ x: p.x, y: p.y, radius: 10, maxRadius: 150, color: '#f43f5e', life: 0.35, maxLife: 0.35 });
+        Runecaster.Audio.playReaction('overload');
+        this._damagePlayer(18, { isFriendlyFire: true, label: 'СРЫВ ЗАКЛИНАНИЯ!' });
+        if (reason) this._addFloatingText(p.x, p.y - 58, reason, '#fda4af', 0.92, -36);
+      } else if (severity === 'major') {
+        const col = (spell && spell.color) || '#f43f5e';
+        const dmg = Math.min(34, Math.max(16, Math.round(((spell && spell.damage) || 36) * 0.42)));
+        this.waves.push({ x: p.x, y: p.y, radius: 12, maxRadius: 175, color: col, life: 0.38, maxLife: 0.38 });
+        this.waves.push({ x: p.x, y: p.y, radius: 8, maxRadius: 110, color: '#f43f5e', life: 0.28, maxLife: 0.28 });
+        Runecaster.Audio.playReaction('overload');
+        this._damagePlayer(dmg, { isFriendlyFire: true, label: 'ФРЕНДЛИ ФАЕР!' });
+        this._applyPlayerSelfDebuffs(spell, true);
+        if (reason) this._addFloatingText(p.x, p.y - 58, reason, '#fda4af', 0.92, -36);
+      } else if (severity === 'minor') {
+        this.waves.push({ x: p.x, y: p.y, radius: 8, maxRadius: 72, color: '#fbbf24', life: 0.24, maxLife: 0.24 });
+        this._damagePlayer(8, { isFriendlyFire: true, label: 'ОПЕЧАТКА!' });
+        if (reason) this._addFloatingText(p.x, p.y - 58, reason, '#fde047', 0.88, -36);
+      }
+    }
+
+    _executeSelfHarmSpell(spell, mult) {
+      const p = this.player;
+      if (!p) return;
+      const col = spell.color || '#f43f5e';
+      const els = spell.elements || [];
+
+      if (spell.form === 'meteor') {
+        if (this.craters.length >= 18) this.craters.shift();
+        this.craters.push({ x: p.x, y: p.y, radius: 95, life: 5.5, maxLife: 5.5 });
+      }
+      if (els.includes('lightning') || spell.form === 'chain_cast') {
+        this.lightnings.push({ points: [{ x: p.x, y: Math.max(40, p.y - 260) }, { x: p.x, y: p.y }], color: col, life: 0.3, maxLife: 0.3 });
+      }
+      if (spell.form === 'slash') {
+        this.slashes.push({ x: p.x, y: p.y, angle: p.aimAngle, arcHalf: 1.5, radius: 95, color: col, life: 0.26, maxLife: 0.26 });
+      }
+
+      this.waves.push({ x: p.x, y: p.y, radius: 12, maxRadius: 150, color: col, life: 0.34, maxLife: 0.34 });
+      this._spawnBurst(p.x, p.y, col, 22, 210);
+
+      const dmg = spell.modifiers && spell.modifiers.execute
+        ? 55
+        : Math.min(45, Math.max(16, Math.round(spell.damage * 0.5 * (mult || 1))));
+      this._damagePlayer(dmg, {
+        isFriendlyFire: true,
+        label: spell.modifiers && spell.modifiers.execute ? 'КАЗНЬ СЕБЯ!' : 'ПО СЕБЕ!',
+      });
+      this._applyPlayerSelfDebuffs(spell, false);
+      Runecaster.Audio.playReaction('overload');
     }
 
     _updateManaOrbs(dt) {

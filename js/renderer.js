@@ -385,6 +385,42 @@
         }
       }
 
+      // Self-harm / friendly-fire debuff indicators
+      if (p.selfFreeze > 0) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (p.selfBurn > 0) {
+        ctx.strokeStyle = 'rgba(255, 87, 34, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 11 + Math.sin(engine.time * 16) * 2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (p.selfPoison > 0) {
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (p.selfStun > 0) {
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 13, engine.time * 6, engine.time * 6 + Math.PI);
+        ctx.stroke();
+      }
+      if (p.hurtFlash > 0) {
+        ctx.strokeStyle = `rgba(244, 63, 94, ${Math.min(1, p.hurtFlash * 3.2)})`;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 15, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
       // Orbiting ready-slot sparks
       const readySlots = p.slots.filter((s) => s.status === 'ready');
       for (let i = 0; i < readySlots.length; i++) {
