@@ -1,0 +1,661 @@
+(function (global) {
+  'use strict';
+
+  const Runecaster = (global.Runecaster = global.Runecaster || {});
+
+  class GameRenderer {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.dpr = Math.min(2, global.devicePixelRatio || 1);
+      this.floorPattern = null;
+    }
+
+    resize(width, height) {
+      this.dpr = Math.min(2, global.devicePixelRatio || 1);
+      this.canvas.width = Math.floor(width * this.dpr);
+      this.canvas.height = Math.floor(height * this.dpr);
+      this.canvas.style.width = width + 'px';
+      this.canvas.style.height = height + 'px';
+    }
+
+    _ensureTextures() {
+      const tex = Runecaster.Textures;
+      if (!tex) return null;
+      if (!tex.initialized) tex.init();
+      if (!this.floorPattern) {
+        const tile = tex.get('floorTile');
+        if (tile) this.floorPattern = this.ctx.createPattern(tile, 'repeat');
+      }
+      return tex;
+    }
+
+    render(engine) {
+      const ctx = this.ctx;
+      const w = engine.width;
+      const h = engine.height;
+      const tex = this._ensureTextures();
+
+      ctx.save();
+      ctx.scale(this.dpr, this.dpr);
+
+      if (engine.shakeTime > 0) {
+        const sx = (Math.random() - 0.5) * engine.shakeMag * 2;
+        const sy = (Math.random() - 0.5) * engine.shakeMag * 2;
+        ctx.translate(sx, sy);
+      }
+
+      this._drawArena(ctx, engine, tex, w, h);
+
+      if (engine.player) {
+        this._drawCraters(ctx, engine, tex);
+        this._drawZones(ctx, engine, tex);
+        this._drawWalls(ctx, engine, tex);
+        this._drawMines(ctx, engine, tex);
+        this._drawTurrets(ctx, engine, tex);
+        this._drawMinions(ctx, engine, tex);
+        this._drawPendingMeteors(ctx, engine, tex);
+        this._drawMoveMarker(ctx, engine);
+        this._drawManaOrbs(ctx, engine, tex);
+        this._drawEnemies(ctx, engine, tex);
+        this._drawPlayer(ctx, engine, tex);
+        this._drawSlashes(ctx, engine);
+        this._drawWaves(ctx, engine);
+        this._drawProjectiles(ctx, engine, tex);
+        this._drawBeamsAndLightning(ctx, engine);
+        this._drawParticles(ctx, engine);
+        this._drawFloatingTexts(ctx, engine);
+        this._drawReticle(ctx, engine);
+      }
+
+      if (engine.isTyping && engine.state === 'playing') {
+        this._drawBulletTimeOverlay(ctx, engine, w, h);
+      }
+
+      ctx.restore();
+    }
+
+    _drawArena(ctx, engine, tex, w, h) {
+      if (this.floorPattern) {
+        ctx.fillStyle = this.floorPattern;
+        ctx.fillRect(0, 0, w, h);
+      } else {
+        ctx.fillStyle = '#0c101b';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // Vignette lighting
+      const cx = w * 0.5;
+      const cy = (h - engine.playBottomMargin) * 0.5 + 10;
+      const vig = ctx.createRadialGradient(cx, cy, 80, cx, cy, Math.max(w, h) * 0.72);
+      vig.addColorStop(0, engine.isTyping ? 'rgba(14, 116, 144, 0.12)' : 'rgba(15, 23, 42, 0.05)');
+      vig.addColorStop(1, 'rgba(3, 5, 11, 0.78)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, w, h);
+
+      // Sanctum carved medallion decal
+      const decal = tex && tex.get('sanctumDecal');
+      if (decal) {
+        const size = Math.min(w, h - engine.playBottomMargin) * 0.78;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(engine.time * (engine.isTyping ? 0.015 : 0.05));
+        ctx.drawImage(decal, -size / 2, -size / 2, size, size);
+        ctx.restore();
+      }
+    }
+
+    _drawCraters(ctx, engine, tex) {
+      const craterImg = tex && tex.get('crater');
+      if (!craterImg || !engine.craters) return;
+      for (let i = 0; i < engine.craters.length; i++) {
+        const c = engine.craters[i];
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.85, c.life / 1.5);
+        const s = c.radius * 2;
+        ctx.drawImage(craterImg, c.x - s / 2, c.y - s / 2, s, s);
+        ctx.restore();
+      }
+    }
+
+    _drawShadow(ctx, x, y, r) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(2, 4, 10, 0.52)';
+      ctx.beginPath();
+      ctx.ellipse(x, y + r * 0.72, r * 0.9, r * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _drawBulletTimeOverlay(ctx, engine, w, h) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
+
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+      ctx.font = '800 12px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('ВВОД ЗАКЛИНАНИЯ — ВРЕМЯ ЗАМЕДЛЕНО', w * 0.5, h - engine.playBottomMargin - 12);
+      ctx.restore();
+    }
+
+    _drawMoveMarker(ctx, engine) {
+      const p = engine.player;
+      if (!p.hasMoveTarget) return;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+      ctx.lineWidth = 1.5;
+      const pulse = 7 + Math.sin(engine.time * 10) * 2.5;
+      ctx.beginPath();
+      ctx.arc(p.targetX, p.targetY, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _drawZones(ctx, engine, tex) {
+      for (let i = 0; i < engine.zones.length; i++) {
+        const z = engine.zones[i];
+        const alpha = Math.min(1, z.life / Math.min(0.6, z.maxLife));
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = this._rgba(z.color, 0.16);
+        ctx.beginPath();
+        ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        const decal = tex && tex.getTinted('zoneDecal', z.color);
+        if (decal) {
+          ctx.translate(z.x, z.y);
+          ctx.rotate(z.phase * 0.35);
+          const s = z.radius * 2;
+          ctx.drawImage(decal, -s / 2, -s / 2, s, s);
+        }
+        ctx.restore();
+      }
+    }
+
+    _drawWalls(ctx, engine, tex) {
+      const pillar = tex && tex.get('wallPillar');
+      for (let i = 0; i < engine.walls.length; i++) {
+        const w = engine.walls[i];
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, w.life / 0.6);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = this._rgba(w.color, 0.35);
+        ctx.lineWidth = w.thickness * 2;
+        ctx.beginPath();
+        ctx.moveTo(w.x1, w.y1);
+        ctx.lineTo(w.x2, w.y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = w.color;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(w.x1, w.y1);
+        ctx.lineTo(w.x2, w.y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        if (pillar) {
+          ctx.drawImage(pillar, w.x1 - 16, w.y1 - 16, 32, 32);
+          ctx.drawImage(pillar, w.x2 - 16, w.y2 - 16, 32, 32);
+        }
+        ctx.restore();
+      }
+    }
+
+    _drawMines(ctx, engine, tex) {
+      for (let i = 0; i < engine.mines.length; i++) {
+        const m = engine.mines[i];
+        this._drawShadow(ctx, m.x, m.y, 14);
+        ctx.save();
+        ctx.strokeStyle = this._rgba(m.color, 0.4);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.triggerRadius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const img = tex && tex.getTinted('mine', m.armTimer > 0 ? '#64748b' : m.color);
+        if (img) {
+          const pulse = 36 + Math.sin(engine.time * 10) * 2;
+          ctx.drawImage(img, m.x - pulse / 2, m.y - pulse / 2, pulse, pulse);
+        }
+        ctx.restore();
+      }
+    }
+
+    _drawTurrets(ctx, engine, tex) {
+      const baseImg = tex && tex.get('turretBase');
+      const headImg = tex && tex.get('turretHead');
+      for (let i = 0; i < engine.turrets.length; i++) {
+        const t = engine.turrets[i];
+        this._drawShadow(ctx, t.x, t.y, 18);
+        ctx.save();
+        if (baseImg) ctx.drawImage(baseImg, t.x - 24, t.y - 24, 48, 48);
+
+        ctx.save();
+        ctx.translate(t.x, t.y);
+        ctx.rotate(t.angle);
+        if (headImg) ctx.drawImage(headImg, -20, -14, 48, 28);
+        ctx.fillStyle = t.color;
+        ctx.beginPath();
+        ctx.arc(20, 0, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.fillStyle = t.color;
+        ctx.fillRect(t.x - 14, t.y + t.radius + 6, 28 * Math.max(0, t.life / t.maxLife), 3);
+        ctx.restore();
+      }
+    }
+
+    _drawMinions(ctx, engine, tex) {
+      for (let i = 0; i < engine.minions.length; i++) {
+        const m = engine.minions[i];
+        const bob = Math.sin(engine.time * 7 + m.id) * 3;
+        this._drawShadow(ctx, m.x, m.y, 12);
+        ctx.save();
+        const img = tex && tex.getTinted('minion', m.color);
+        if (img) {
+          ctx.drawImage(img, m.x - 18, m.y - 18 + bob, 36, 36);
+        }
+        ctx.fillStyle = m.color;
+        ctx.fillRect(m.x - 12, m.y + m.radius + 5, 24 * Math.max(0, m.life / m.maxLife), 3);
+        ctx.restore();
+      }
+    }
+
+    _drawSlashes(ctx, engine) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < engine.slashes.length; i++) {
+        const s = engine.slashes[i];
+        ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.radius * 0.72, s.angle - s.arcHalf, s.angle + s.arcHalf);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.radius * 0.72, s.angle - s.arcHalf, s.angle + s.arcHalf);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawPendingMeteors(ctx, engine, tex) {
+      const meteorImg = tex && tex.get('meteor');
+      for (let i = 0; i < engine.pendingMeteors.length; i++) {
+        const m = engine.pendingMeteors[i];
+        const progress = 1 - Math.max(0, m.delay / m.maxDelay);
+        ctx.save();
+        ctx.strokeStyle = m.color;
+        ctx.lineWidth = 2;
+        ctx.fillStyle = this._rgba(m.color, 0.16);
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.radius * progress, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const fallY = m.y - (1 - progress) * 280;
+        const fallX = m.x + (1 - progress) * 90;
+        if (meteorImg) {
+          ctx.translate(fallX, fallY);
+          ctx.rotate(progress * 4);
+          ctx.drawImage(meteorImg, -26, -26, 52, 52);
+        }
+        ctx.restore();
+      }
+    }
+
+    _drawManaOrbs(ctx, engine, tex) {
+      const orbImg = tex && tex.get('manaOrb');
+      for (let i = 0; i < engine.manaOrbs.length; i++) {
+        const o = engine.manaOrbs[i];
+        const bob = Math.sin(engine.time * 6 + o.id) * 2;
+        if (orbImg) {
+          ctx.drawImage(orbImg, o.x - 12, o.y - 12 + bob, 24, 24);
+        }
+      }
+    }
+
+    _drawPlayer(ctx, engine, tex) {
+      const p = engine.player;
+      const bob = Math.sin(engine.time * 5) * 1.5;
+      this._drawShadow(ctx, p.x, p.y, p.radius);
+
+      ctx.save();
+
+      const brewing = p.slots.find((s) => s.status === 'brewing');
+      if (brewing) {
+        const ratio = Math.min(1, brewing.brewProgress / brewing.brewTime);
+        ctx.strokeStyle = brewing.spell.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 32, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+        ctx.stroke();
+      }
+
+      if (p.invulnTimer > 0 && Math.floor(engine.time * 22) % 2 === 0) {
+        ctx.globalAlpha = 0.55;
+      }
+
+      // Mage sprite
+      const bodyImg = tex && tex.get('mageBody');
+      if (bodyImg) {
+        ctx.drawImage(bodyImg, p.x - 24, p.y - 24 + bob, 48, 48);
+      }
+
+      // Directional staff sprite
+      const activeSlot = p.slots[p.activeSlot];
+      const staffColor = activeSlot && activeSlot.spell ? activeSlot.spell.color : '#38bdf8';
+      const staffImg = tex && tex.get('mageStaff');
+      ctx.save();
+      ctx.translate(p.x, p.y + bob);
+      ctx.rotate(p.aimAngle);
+      if (staffImg) {
+        ctx.drawImage(staffImg, 2, -9, 44, 16);
+      }
+      ctx.fillStyle = staffColor;
+      ctx.beginPath();
+      ctx.arc(38, -1, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Hex shield dome texture
+      if (p.shieldTimer > 0 && p.shieldCharges > 0) {
+        const shieldImg = tex && tex.getTinted('shieldHex', p.shieldColor);
+        if (shieldImg) {
+          ctx.save();
+          ctx.globalAlpha = 0.72;
+          ctx.drawImage(shieldImg, p.x - 30, p.y - 30, 60, 60);
+          ctx.restore();
+        }
+      }
+
+      // Orbiting ready-slot sparks
+      const readySlots = p.slots.filter((s) => s.status === 'ready');
+      for (let i = 0; i < readySlots.length; i++) {
+        const s = readySlots[i];
+        const a = engine.time * 2.2 + (i * Math.PI * 2) / readySlots.length;
+        const ox = p.x + Math.cos(a) * 30;
+        const oy = p.y + Math.sin(a) * 30;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = s.spell.color;
+        ctx.beginPath();
+        ctx.arc(ox, oy, s.index === p.activeSlot ? 5.5 : 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    _drawEnemies(ctx, engine, tex) {
+      for (let i = 0; i < engine.enemies.length; i++) {
+        const en = engine.enemies[i];
+        const bob = en.isDummy ? 0 : Math.sin(engine.time * 6 + en.id) * 1.8;
+        this._drawShadow(ctx, en.x, en.y, en.radius);
+
+        ctx.save();
+
+        if (en.statuses.freeze > 0) {
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+          ctx.beginPath();
+          ctx.arc(en.x, en.y, en.radius + 7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (en.statuses.stun > 0 || en.statuses.fear > 0) {
+          ctx.strokeStyle = en.statuses.fear > 0 ? '#c084fc' : '#fde047';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(en.x, en.y, en.radius + 9, engine.time * 4, engine.time * 4 + Math.PI);
+          ctx.stroke();
+        }
+
+        const spriteKey = en.isBoss ? `boss_${en.bossVariantIdx || 0}` : `enemy_${en.type}`;
+        const sprite = tex && tex.get(spriteKey);
+        const drawSize = en.radius * 2.65;
+
+        if (sprite) {
+          ctx.drawImage(sprite, en.x - drawSize / 2, en.y - drawSize / 2 + bob, drawSize, drawSize);
+          if (en.hitFlash > 0) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = 0.7;
+            ctx.drawImage(sprite, en.x - drawSize / 2, en.y - drawSize / 2 + bob, drawSize, drawSize);
+            ctx.restore();
+          }
+        } else {
+          ctx.fillStyle = en.hitFlash > 0 ? '#ffffff' : en.color;
+          ctx.beginPath();
+          ctx.arc(en.x, en.y, en.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (en.shieldHp > 0 && en.shieldElement) {
+          const elDef = Runecaster.Spells.ELEMENTS[en.shieldElement];
+          const shieldImg = tex && tex.getTinted('shieldHex', elDef.color);
+          if (shieldImg) {
+            const s = (en.radius + 8) * 2;
+            ctx.save();
+            ctx.globalAlpha = 0.72;
+            ctx.drawImage(shieldImg, en.x - s / 2, en.y - s / 2, s, s);
+            ctx.restore();
+          }
+          ctx.font = 'bold 11px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = elDef.color;
+          ctx.fillText(`Щит: ${elDef.name}`, en.x, en.y - en.radius - 16);
+        }
+
+        const activeDots = [];
+        if (en.statuses.burn > 0) activeDots.push('#ff5722');
+        if (en.statuses.chill > 0 || en.statuses.freeze > 0) activeDots.push('#38bdf8');
+        if (en.statuses.shock > 0) activeDots.push('#facc15');
+        if (en.statuses.voidMark > 0) activeDots.push('#a855f7');
+        if (en.statuses.poison > 0) activeDots.push('#4ade80');
+        if (en.statuses.wet > 0) activeDots.push('#0ea5e9');
+        if (en.statuses.curse > 0) activeDots.push('#e11d48');
+        if (en.statuses.root > 0) activeDots.push('#22c55e');
+        for (let d = 0; d < activeDots.length; d++) {
+          ctx.fillStyle = activeDots[d];
+          ctx.beginPath();
+          ctx.arc(en.x - (activeDots.length - 1) * 5 + d * 10, en.y + en.radius + 10, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (en.hp < en.maxHp || en.isDummy) {
+          const bw = en.isBoss ? 84 : 36;
+          const bx = en.x - bw / 2;
+          const by = en.y - en.radius - 12;
+          ctx.fillStyle = 'rgba(0,0,0,0.72)';
+          ctx.fillRect(bx, by, bw, 5);
+          ctx.fillStyle = en.isDummy ? '#94a3b8' : '#ef4444';
+          ctx.fillRect(bx, by, bw * Math.max(0, en.hp / en.maxHp), 5);
+        }
+
+        ctx.restore();
+      }
+    }
+
+    _drawWaves(ctx, engine) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < engine.waves.length; i++) {
+        const w = engine.waves[i];
+        ctx.globalAlpha = Math.max(0, w.life / w.maxLife);
+        ctx.strokeStyle = w.color;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, w.radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawProjectiles(ctx, engine, tex) {
+      for (let i = 0; i < engine.projectiles.length; i++) {
+        const pr = engine.projectiles[i];
+        if (pr.trail.length > 1) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = this._rgba(pr.color, 0.42);
+          ctx.lineWidth = pr.radius * 0.85;
+          ctx.beginPath();
+          ctx.moveTo(pr.trail[0].x, pr.trail[0].y);
+          for (let t = 1; t < pr.trail.length; t++) {
+            ctx.lineTo(pr.trail[t].x, pr.trail[t].y);
+          }
+          ctx.lineTo(pr.x, pr.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        const sprite = !pr.fromEnemy && tex ? tex.get(`proj_${pr.element || 'arcane'}`) : null;
+        if (sprite) {
+          const ang = pr.orbit ? engine.time * 8 : Math.atan2(pr.vy, pr.vx);
+          const sz = Math.max(22, pr.radius * 3.1);
+          ctx.save();
+          ctx.translate(pr.x, pr.y);
+          ctx.rotate(ang);
+          ctx.drawImage(sprite, -sz / 2, -sz / 2, sz, sz);
+          ctx.restore();
+        } else {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.fillStyle = pr.color;
+          ctx.beginPath();
+          ctx.arc(pr.x, pr.y, pr.radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(pr.x, pr.y, pr.radius * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+
+    _drawBeamsAndLightning(ctx, engine) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+
+      for (let i = 0; i < engine.beams.length; i++) {
+        const b = engine.beams[i];
+        ctx.globalAlpha = Math.max(0, b.life / b.maxLife);
+        ctx.strokeStyle = b.color;
+        ctx.lineWidth = b.width;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(b.x1, b.y1);
+        ctx.lineTo(b.x2, b.y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = b.width * 0.35;
+        ctx.beginPath();
+        ctx.moveTo(b.x1, b.y1);
+        ctx.lineTo(b.x2, b.y2);
+        ctx.stroke();
+      }
+
+      for (let i = 0; i < engine.lightnings.length; i++) {
+        const l = engine.lightnings[i];
+        ctx.globalAlpha = Math.max(0, l.life / l.maxLife);
+        ctx.strokeStyle = l.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let j = 0; j < l.points.length - 1; j++) {
+          const p1 = l.points[j];
+          const p2 = l.points[j + 1];
+          const mx = (p1.x + p2.x) * 0.5 + (Math.random() - 0.5) * 24;
+          const my = (p1.y + p2.y) * 0.5 + (Math.random() - 0.5) * 24;
+          if (j === 0) ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(mx, my);
+          ctx.lineTo(p2.x, p2.y);
+        }
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    _drawParticles(ctx, engine) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < engine.particles.length; i++) {
+        const pt = engine.particles[i];
+        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    _drawFloatingTexts(ctx, engine) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      for (let i = 0; i < engine.floatingTexts.length; i++) {
+        const ft = engine.floatingTexts[i];
+        ctx.globalAlpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
+        ctx.font = `800 ${Math.round(14 * ft.scale)}px Inter, system-ui, sans-serif`;
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+        ctx.fillStyle = ft.color;
+        ctx.fillText(ft.text, ft.x, ft.y);
+      }
+      ctx.restore();
+    }
+
+    _drawReticle(ctx, engine) {
+      if (engine.state !== 'playing') return;
+      const x = engine.pointer.x;
+      const y = engine.pointer.y;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.75)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x - 15, y);
+      ctx.lineTo(x - 6, y);
+      ctx.moveTo(x + 6, y);
+      ctx.lineTo(x + 15, y);
+      ctx.moveTo(x, y - 15);
+      ctx.lineTo(x, y - 6);
+      ctx.moveTo(x, y + 6);
+      ctx.lineTo(x, y + 15);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _rgba(hex, alpha) {
+      if (!hex || hex[0] !== '#' || hex.length !== 7) {
+        return `rgba(56, 189, 248, ${alpha})`;
+      }
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+
+  Runecaster.Renderer = GameRenderer;
+})(window);

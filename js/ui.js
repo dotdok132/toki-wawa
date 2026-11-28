@@ -1,0 +1,479 @@
+(function (global) {
+  'use strict';
+
+  const Runecaster = (global.Runecaster = global.Runecaster || {});
+
+  class GameUI {
+    constructor(engine) {
+      this.engine = engine;
+      this.els = {};
+      this.lastTagCount = 0;
+      this.slotFlashTimers = {};
+    }
+
+    init() {
+      const $ = (id) => document.getElementById(id);
+      this.els = {
+        hpFill: $('hp-fill'),
+        hpText: $('hp-text'),
+        manaFill: $('mana-fill'),
+        manaText: $('mana-text'),
+        wave: $('hud-wave'),
+        btnMute: $('btn-mute'),
+        btnGrimoire: $('btn-grimoire'),
+        btnPause: $('btn-pause'),
+        bossBar: $('boss-bar'),
+        bossName: $('boss-name'),
+        bossHpFill: $('boss-hp-fill'),
+        sandboxPanel: $('sandbox-panel'),
+        sbInstantBtn: $('sb-instant'),
+        waveBanner: $('wave-banner'),
+        spellInput: $('spell-input'),
+        btnCraft: $('btn-craft'),
+        liveTags: $('live-tags'),
+        liveSuggest: $('live-suggest'),
+        liveStats: $('live-stats'),
+        deck: $('crafting-deck'),
+        modalMenu: $('modal-menu'),
+        modalGrimoire: $('modal-grimoire'),
+        modalPause: $('modal-pause'),
+        modalGameover: $('modal-gameover'),
+        lexSearch: $('lex-search'),
+        lexWords: $('lex-words'),
+        lexReactions: $('lex-reactions'),
+        lexExamples: $('lex-examples'),
+        goWave: $('go-wave'),
+        goCrafted: $('go-crafted'),
+        goCast: $('go-cast'),
+      };
+
+      this._populateLexicon('');
+      this._bindEvents();
+      this.syncState('menu');
+    }
+
+    _bindEvents() {
+      const e = this.engine;
+      const bindClick = (id, fn) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('click', (ev) => {
+          ev.currentTarget.blur();
+          Runecaster.Audio.init();
+          fn(ev);
+        });
+      };
+
+      bindClick('btn-start-arena', () => e.startGame('arena'));
+      bindClick('btn-start-sandbox', () => e.startGame('sandbox'));
+      bindClick('btn-menu-grimoire', () => {
+        e.prevStateBeforeGrimoire = 'menu';
+        e.state = 'grimoire';
+        this.syncState('grimoire');
+      });
+      bindClick('btn-close-grimoire', () => {
+        e.state = e.prevStateBeforeGrimoire || 'playing';
+        this.syncState(e.state);
+      });
+      bindClick('btn-resume', () => {
+        e.state = 'playing';
+        this.syncState('playing');
+      });
+      bindClick('btn-pause-grimoire', () => {
+        e.prevStateBeforeGrimoire = 'paused';
+        e.state = 'grimoire';
+        this.syncState('grimoire');
+      });
+      bindClick('btn-pause-restart', () => e.startGame(e.mode));
+      bindClick('btn-pause-menu', () => {
+        e.state = 'menu';
+        this.syncState('menu');
+      });
+      bindClick('btn-go-retry', () => e.startGame(e.mode));
+      bindClick('btn-go-menu', () => {
+        e.state = 'menu';
+        this.syncState('menu');
+      });
+
+      bindClick('btn-mute', () => {
+        const muted = Runecaster.Audio.toggleMute();
+        this.els.btnMute.textContent = muted ? '🔇 Звук [M]' : '🔊 Звук [M]';
+      });
+      bindClick('btn-grimoire', () => {
+        if (e.state === 'playing' || e.state === 'paused') {
+          e.prevStateBeforeGrimoire = e.state;
+          e.state = 'grimoire';
+          this.syncState('grimoire');
+        }
+      });
+      bindClick('btn-pause', () => {
+        if (e.state === 'playing') {
+          e.state = 'paused';
+          this.syncState('paused');
+        } else if (e.state === 'paused') {
+          e.state = 'playing';
+          this.syncState('playing');
+        }
+      });
+
+      bindClick('sb-pack', () => e.sandboxSpawnPack('pack'));
+      bindClick('sb-wardens', () => e.sandboxSpawnPack('wardens'));
+      bindClick('sb-golem', () => e.sandboxSpawnPack('golem'));
+      bindClick('sb-boss', () => e.sandboxSpawnPack('boss'));
+      bindClick('sb-clear', () => e.sandboxSpawnPack('clear'));
+      bindClick('sb-instant', () => {
+        e.sandboxInstantBrew = !e.sandboxInstantBrew;
+        this.els.sbInstantBtn.textContent = e.sandboxInstantBrew ? '⚡ Заготовка: Мгновенно' : '⏳ Заготовка: Обычная';
+      });
+
+      for (let i = 0; i < 4; i++) {
+        const card = document.getElementById(`slot-card-${i}`);
+        if (card) {
+          card.addEventListener('click', (ev) => {
+            ev.currentTarget.blur();
+            if (e.state !== 'playing') return;
+            Runecaster.Audio.init();
+            e.castSlot(i);
+          });
+        }
+      }
+
+      if (this.els.lexSearch) {
+        this.els.lexSearch.addEventListener('input', () => {
+          this._renderWordsGrid(this.els.lexSearch.value);
+        });
+      }
+
+      const inp = this.els.spellInput;
+      if (inp) {
+        inp.addEventListener('focus', () => {
+          if (e.state === 'playing') {
+            Runecaster.Audio.init();
+            e.setTyping(true);
+            this.lastTagCount = 0;
+            this.updateLivePreview();
+          }
+        });
+
+        inp.addEventListener('blur', () => {
+          setTimeout(() => {
+            if (document.activeElement !== inp) {
+              e.setTyping(false);
+            }
+          }, 80);
+        });
+
+        inp.addEventListener('input', () => {
+          const parsed = Runecaster.Spells.parseTokiPona(inp.value);
+          const gotNewTag = parsed.tags.length > this.lastTagCount;
+          this.lastTagCount = parsed.tags.length;
+          Runecaster.Audio.playTypeTick(gotNewTag);
+          this.updateLivePreview();
+        });
+
+        inp.addEventListener('keydown', (ev) => {
+          if (ev.code === 'Enter') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this._submitInput();
+          } else if (ev.code === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            e.setTyping(false);
+            inp.blur();
+          }
+        });
+      }
+
+      if (this.els.btnCraft) {
+        this.els.btnCraft.addEventListener('click', (ev) => {
+          ev.currentTarget.blur();
+          Runecaster.Audio.init();
+          if (e.state === 'playing') {
+            if (!inp.value.trim()) {
+              inp.focus();
+            } else {
+              this._submitInput();
+            }
+          }
+        });
+      }
+    }
+
+    _submitInput() {
+      const inp = this.els.spellInput;
+      if (!inp) return;
+      const val = inp.value;
+      if (!val.trim()) {
+        this.engine.setTyping(false);
+        inp.blur();
+        return;
+      }
+      const slot = this.engine.submitSpellDescription(val);
+      if (slot) {
+        inp.value = '';
+        this.lastTagCount = 0;
+        this.updateLivePreview();
+      }
+    }
+
+    focusInput() {
+      if (this.els.spellInput) this.els.spellInput.focus();
+    }
+
+    blurInput() {
+      if (this.els.spellInput) this.els.spellInput.blur();
+    }
+
+    flashSlot(idx) {
+      const el = document.getElementById(`slot-card-${idx}`);
+      if (!el) return;
+      el.classList.add('slot-flash');
+      clearTimeout(this.slotFlashTimers[idx]);
+      this.slotFlashTimers[idx] = setTimeout(() => {
+        el.classList.remove('slot-flash');
+      }, 150);
+    }
+
+    updateLivePreview() {
+      const inp = this.els.spellInput;
+      if (!inp || !this.els.liveTags || !this.els.liveStats) return;
+      const raw = inp.value;
+      const trimmed = raw.trim();
+
+      // Autocomplete suggestions for current partial word
+      if (this.els.liveSuggest) {
+        const trailingMatch = raw.match(/([a-zA-Z]+)$/);
+        const partial = trailingMatch ? trailingMatch[1].toLowerCase() : '';
+        const suggestions = partial.length >= 1 ? Runecaster.Spells.suggestWords(partial) : [];
+        if (suggestions.length > 0 && !Runecaster.Spells.TOKI_LEXICON[partial]) {
+          this.els.liveSuggest.innerHTML = suggestions
+            .map(
+              (s) => `<button type="button" class="suggest-chip" data-suggest="${s.word}"><strong>${s.word}</strong> <span>${s.ru}</span></button>`
+            )
+            .join('');
+          this.els.liveSuggest.querySelectorAll('[data-suggest]').forEach((btn) => {
+            btn.addEventListener('mousedown', (ev) => {
+              ev.preventDefault();
+              const chosen = btn.getAttribute('data-suggest');
+              inp.value = raw.replace(/([a-zA-Z]+)$/, chosen + ' ');
+              inp.focus();
+              this.updateLivePreview();
+            });
+          });
+        } else {
+          this.els.liveSuggest.innerHTML = '';
+        }
+      }
+
+      if (!trimmed) {
+        this.els.liveTags.innerHTML = '<span class="tag-hint">toki pona: 1-е слово = форма, дальше = свойства (sike seli suli · lupa pimeja · tawa ala)</span>';
+        this.els.liveStats.textContent = '';
+        return;
+      }
+
+      const preview = Runecaster.Spells.compileSpell(trimmed);
+      if (!preview.valid) {
+        this.els.liveTags.innerHTML = `<span class="tag-err">Слова не распознаны как toki pona — открой [Tab] Словарь</span>`;
+        this.els.liveStats.textContent = '';
+        return;
+      }
+
+      let chips = preview.tags
+        .map((t) => {
+          if (t.role === 'step') {
+            return '<span class="step-sep">➜</span>';
+          }
+          const badge = t.role === 'head'
+            ? '<em class="head-badge">ОСН</em>'
+            : t.role === 'pi_group'
+              ? '<em class="pi-badge">PI</em>'
+              : '';
+          return `<span class="tag-chip" style="border-color:${t.color};color:${t.color}">${t.svg}${badge}<strong>${t.word}</strong> <small>${t.ru}</small></span>`;
+        })
+        .join('');
+
+      if (preview.unknownWords && preview.unknownWords.length > 0) {
+        chips += `<span class="tag-err">? ${preview.unknownWords.join(', ')}</span>`;
+      }
+
+      this.els.liveTags.innerHTML = chips;
+      const stepLabel = preview.stepCount > 1 ? ` · ${preview.stepCount} шага` : '';
+      const isGlobal = (preview.steps && preview.steps.some((st) => st.modifiers && st.modifiers.global)) || (preview.modifiers && preview.modifiers.global);
+      const globalLabel = isGlobal ? ' · ВСЯ АРЕНА' : '';
+      this.els.liveStats.textContent = `Урон ${preview.damage} · ${preview.brewTime.toFixed(1)}с · ${preview.charges} зар. · ${preview.manaCost}м${stepLabel}${globalLabel}`;
+    }
+
+    _renderWordsGrid(query) {
+      if (!this.els.lexWords) return;
+      const { TOKI_LEXICON, TOKI_WORDS, getGlyphSvg } = Runecaster.Spells;
+      const q = String(query || '').toLowerCase().trim();
+
+      const filtered = TOKI_WORDS.filter((w) => {
+        if (!q) return true;
+        const entry = TOKI_LEXICON[w];
+        return (
+          w.includes(q) ||
+          entry.ru.toLowerCase().includes(q) ||
+          entry.head.note.toLowerCase().includes(q) ||
+          (entry.mod.note && entry.mod.note.toLowerCase().includes(q))
+        );
+      });
+
+      this.els.lexWords.innerHTML = filtered
+        .map((w) => {
+          const e = TOKI_LEXICON[w];
+          return `
+            <div class="lex-word-card cat-${e.cat}">
+              <div class="lex-word-top">
+                <span class="lex-glyph">${getGlyphSvg(w)}</span>
+                <strong class="lex-toki">${w}</strong>
+                <span class="lex-ru">${e.ru}</span>
+              </div>
+              <div class="lex-roles">
+                <div><span>Основа:</span> ${e.head.note}</div>
+                <div><span>Модиф:</span> ${e.mod.note || '—'}</div>
+              </div>
+            </div>`;
+        })
+        .join('');
+    }
+
+    _populateLexicon(query) {
+      const { REACTIONS, EXAMPLE_SPELLS } = Runecaster.Spells;
+      this._renderWordsGrid(query);
+
+      if (this.els.lexReactions) {
+        this.els.lexReactions.innerHTML = Object.values(REACTIONS)
+          .map(
+            (r) => `
+            <div class="lex-item" style="border-left-color:${r.accent}">
+              <strong style="color:${r.accent}">${r.name}</strong>
+              <span>${r.desc}</span>
+            </div>`
+          )
+          .join('');
+      }
+
+      if (this.els.lexExamples) {
+        this.els.lexExamples.innerHTML = EXAMPLE_SPELLS.map(
+          (ex) => `<button type="button" class="example-btn" data-example="${ex.toki}"><strong>${ex.toki}</strong> — <span>${ex.ru}</span></button>`
+        ).join('');
+
+        this.els.lexExamples.querySelectorAll('[data-example]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const txt = btn.getAttribute('data-example');
+            if (this.els.spellInput) {
+              this.els.spellInput.value = txt;
+              this.updateLivePreview();
+            }
+            if (this.engine.mode === 'sandbox') {
+              this.engine.state = 'playing';
+              this.syncState('playing');
+              this.engine.submitSpellDescription(txt);
+              if (this.els.spellInput) this.els.spellInput.value = '';
+            }
+          });
+        });
+      }
+    }
+
+    syncState(state) {
+      const e = this.engine;
+      const setModal = (el, open) => {
+        if (el) el.classList.toggle('hidden', !open);
+      };
+
+      setModal(this.els.modalMenu, state === 'menu');
+      setModal(this.els.modalGrimoire, state === 'grimoire');
+      setModal(this.els.modalPause, state === 'paused');
+      setModal(this.els.modalGameover, state === 'gameover');
+
+      if (state === 'grimoire' && this.els.lexSearch) {
+        setTimeout(() => this.els.lexSearch.focus(), 30);
+      }
+
+      if (state === 'gameover') {
+        this.els.goWave.textContent = e.wave;
+        this.els.goCrafted.textContent = e.scrollsCrafted;
+        this.els.goCast.textContent = e.spellsCast;
+      }
+
+      if (this.els.sandboxPanel) {
+        this.els.sandboxPanel.classList.toggle('hidden', !(e.mode === 'sandbox' && state === 'playing'));
+      }
+    }
+
+    updateHUD() {
+      const e = this.engine;
+      const p = e.player;
+      if (!p) return;
+
+      this.els.hpFill.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
+      this.els.hpText.textContent = `${Math.ceil(p.hp)} / ${p.maxHp}`;
+
+      const infMana = e.mode === 'sandbox';
+      this.els.manaFill.style.width = infMana ? '100%' : `${Math.max(0, (p.mana / p.maxMana) * 100)}%`;
+      this.els.manaText.textContent = infMana ? '∞' : `${Math.floor(p.mana)} / ${p.maxMana}`;
+
+      this.els.wave.textContent = e.mode === 'sandbox' ? 'Полигон' : `${e.wave}`;
+
+      if (this.els.deck) {
+        this.els.deck.classList.toggle('typing-focus', e.isTyping);
+      }
+
+      if (this.els.waveBanner) {
+        const showBanner = e.mode === 'arena' && e.waveDirector.waveBannerTimer > 0 && e.state === 'playing';
+        this.els.waveBanner.classList.toggle('hidden', !showBanner);
+        if (showBanner) {
+          this.els.waveBanner.textContent = e.wave % 3 === 0 ? `ВОЛНА ${e.wave} — БОСС!` : `ВОЛНА ${e.wave}`;
+        }
+      }
+
+      const boss = e.enemies.find((en) => en.isBoss);
+      if (this.els.bossBar) {
+        this.els.bossBar.classList.toggle('hidden', !boss || e.state !== 'playing');
+        if (boss) {
+          this.els.bossName.textContent = boss.name;
+          this.els.bossHpFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
+        }
+      }
+
+      for (let i = 0; i < 4; i++) {
+        const slot = p.slots[i];
+        const card = document.getElementById(`slot-card-${i}`);
+        const nameEl = document.getElementById(`slot-name-${i}`);
+        const metaEl = document.getElementById(`slot-meta-${i}`);
+        const barEl = document.getElementById(`slot-bar-${i}`);
+        if (!card || !nameEl || !metaEl || !barEl) continue;
+
+        card.classList.toggle('active-slot', p.activeSlot === i);
+
+        if (slot.status === 'empty') {
+          card.style.borderColor = 'rgba(148, 163, 184, 0.25)';
+          nameEl.textContent = 'lipu ala (пусто)';
+          nameEl.style.color = '#64748b';
+          metaEl.textContent = 'Enter → toki pona';
+          barEl.style.width = '0%';
+        } else if (slot.status === 'brewing') {
+          card.style.borderColor = slot.spell.color;
+          nameEl.textContent = slot.spell.displayName;
+          nameEl.style.color = slot.spell.color;
+          const left = Math.max(0, slot.brewTime - slot.brewProgress);
+          metaEl.textContent = `Заготовка: ${left.toFixed(1)}с`;
+          barEl.style.background = slot.spell.color;
+          barEl.style.width = `${Math.min(100, (slot.brewProgress / slot.brewTime) * 100)}%`;
+        } else {
+          card.style.borderColor = slot.spell.color;
+          nameEl.textContent = slot.spell.displayName;
+          nameEl.style.color = slot.spell.color;
+          metaEl.textContent = `${slot.charges}/${slot.maxCharges} зар. · ${slot.spell.manaCost}м`;
+          barEl.style.background = slot.spell.color;
+          barEl.style.width = '100%';
+        }
+      }
+    }
+  }
+
+  Runecaster.UI = GameUI;
+})(window);

@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TOKI WAWA — Гримуар Токипоны</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="js/audio.js"></script>
+  <script defer src="js/spells.js"></script>
+  <script defer src="js/entities.js"></script>
+  <script defer src="js/textures.js"></script>
+  <script defer src="js/engine.js"></script>
+  <script defer src="js/renderer.js"></script>
+  <script defer src="js/ui.js"></script>
+  <script defer src="js/main.js"></script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Top HUD -->
+    <header id="hud-top">
+      <div class="hud-group hud-vitals">
+        <div class="bar-wrap">
+          <div class="bar-label"><span>HP</span><span id="hp-text">120 / 120</span></div>
+          <div class="bar-track"><div id="hp-fill" class="bar-fill hp"></div></div>
+        </div>
+        <div class="bar-wrap">
+          <div class="bar-label"><span>Мана</span><span id="mana-text">100 / 100</span></div>
+          <div class="bar-track"><div id="mana-fill" class="bar-fill mana"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-group hud-stats">
+        <div class="stat-pill"><span class="stat-k">Волна</span><span id="hud-wave" class="stat-v">1</span></div>
+      </div>
+
+      <div class="hud-group">
+        <div class="hud-btns">
+          <button type="button" id="btn-mute" class="icon-btn" title="Звук [M]">🔊 Звук [M]</button>
+          <button type="button" id="btn-grimoire" class="icon-btn" title="lipu nimi — Словарь Токипоны [Tab]">📖 lipu nimi [Tab]</button>
+          <button type="button" id="btn-pause" class="icon-btn" title="Пауза [Esc]">⏸ [Esc]</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Boss Bar -->
+    <div id="boss-bar" class="hidden">
+      <div class="boss-head"><span id="boss-name">Босс</span></div>
+      <div class="boss-track"><div id="boss-hp-fill"></div></div>
+    </div>
+
+    <!-- Sandbox Toolbar -->
+    <div id="sandbox-panel" class="hidden">
+      <span class="sb-label">ПОЛИГОН:</span>
+      <button type="button" id="sb-pack" class="sb-btn">+ Пак врагов</button>
+      <button type="button" id="sb-wardens" class="sb-btn">+ Щиты</button>
+      <button type="button" id="sb-golem" class="sb-btn">+ Голем</button>
+      <button type="button" id="sb-boss" class="sb-btn">+ Босс</button>
+      <button type="button" id="sb-instant" class="sb-btn">⏳ Заготовка: Обычная</button>
+      <button type="button" id="sb-clear" class="sb-btn">Сброс</button>
+    </div>
+
+    <!-- Wave Banner -->
+    <div id="wave-banner" class="hidden">ВОЛНА 1</div>
+
+    <!-- Bottom Spell-Crafting Desk -->
+    <footer id="crafting-deck">
+      <div class="slots-row">
+        <button type="button" id="slot-card-0" class="slot-card">
+          <span class="slot-key">[1]</span>
+          <div class="slot-body">
+            <div id="slot-name-0" class="slot-name">lipu ala</div>
+            <div id="slot-meta-0" class="slot-meta">Enter → toki pona</div>
+          </div>
+          <div class="slot-progress"><div id="slot-bar-0" class="slot-bar"></div></div>
+        </button>
+        <button type="button" id="slot-card-1" class="slot-card">
+          <span class="slot-key">[2]</span>
+          <div class="slot-body">
+            <div id="slot-name-1" class="slot-name">lipu ala</div>
+            <div id="slot-meta-1" class="slot-meta">Enter → toki pona</div>
+          </div>
+          <div class="slot-progress"><div id="slot-bar-1" class="slot-bar"></div></div>
+        </button>
+        <button type="button" id="slot-card-2" class="slot-card">
+          <span class="slot-key">[3]</span>
+          <div class="slot-body">
+            <div id="slot-name-2" class="slot-name">lipu ala</div>
+            <div id="slot-meta-2" class="slot-meta">Enter → toki pona</div>
+          </div>
+          <div class="slot-progress"><div id="slot-bar-2" class="slot-bar"></div></div>
+        </button>
+        <button type="button" id="slot-card-3" class="slot-card">
+          <span class="slot-key">[4]</span>
+          <div class="slot-body">
+            <div id="slot-name-3" class="slot-name">lipu ala</div>
+            <div id="slot-meta-3" class="slot-meta">Enter → toki pona</div>
+          </div>
+          <div class="slot-progress"><div id="slot-bar-3" class="slot-bar"></div></div>
+        </button>
+      </div>
+
+      <div class="input-row">
+        <div class="input-col">
+          <div class="live-meta-bar">
+            <div id="live-tags" class="live-tags"><span class="tag-hint">toki pona: 1-е слово = форма, дальше = свойства (sike seli suli · lupa pimeja · tawa ala)</span></div>
+            <div id="live-suggest" class="live-suggest"></div>
+            <div id="live-stats" class="live-stats"></div>
+          </div>
+          <div class="input-box">
+            <input id="spell-input" type="text" maxlength="100" autocomplete="off" spellcheck="false"
+              placeholder="[Enter] Впиши на toki pona: напр. «sike seli tu wan alasa», «akesi seli», «lupa pimeja»">
+            <button type="button" id="btn-craft" class="craft-btn">Заготовить [Enter]</button>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Modal: Main Menu -->
+    <div id="modal-menu" class="modal-backdrop">
+      <div class="modal-card menu-card" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+        <div class="menu-eyebrow">ЖИВОЙ ГРИМУАР НА ТОКИПОНЕ</div>
+        <h1 id="menu-title">TOKI WAWA</h1>
+        <p class="menu-sub">Здесь магия строится строго на <strong>toki pona</strong> (все 137 слов <em>pu + ku</em>). Каждое слово работает и как <strong>форма</strong> (если стоит первым), и как <strong>свойство</strong> (если стоит дальше). Отличная боевая тренировка языка!</p>
+
+        <div class="controls-grid">
+          <div><strong>Enter</strong> — Начать ввод на toki pona (время замедляется!)</div>
+          <div><strong>1 2 3 4 / ЛКМ</strong> — Выпустить заготовленный свиток</div>
+          <div><strong>W A S D / ПКМ</strong> — Движение мага · <strong>Мышь</strong> — Прицел</div>
+          <div><strong>Tab</strong> — Полный словарь (137 слов + Sitelen Pona)</div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="btn-start-arena" class="btn-primary">▶ Начать Арену</button>
+          <button type="button" id="btn-start-sandbox" class="btn-secondary">⚗️ Полигон (тренировка)</button>
+          <button type="button" id="btn-menu-grimoire" class="btn-ghost">📖 lipu nimi (Словарь toki pona)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Toki Pona Lexicon -->
+    <div id="modal-grimoire" class="modal-backdrop hidden">
+      <div class="modal-card grimoire-modal" role="dialog" aria-modal="true" aria-labelledby="grim-heading">
+        <div class="grim-header">
+          <h2 id="grim-heading">lipu nimi — Словарь Токипоны (137 слов)</h2>
+          <button type="button" id="btn-close-grimoire" class="btn-ghost">Закрыть [Tab / Esc]</button>
+        </div>
+
+        <div class="grammar-strip">
+          <span><strong>Группы <code>pi</code>:</strong> <code>akesi seli mute</code> = 6 драконов, но <code>akesi pi seli mute</code> = 1 дракон с усиленным огнём</span>
+          <span><strong>Комбо-цепочки (<code>la</code> / <code>li</code> / <code>e...e</code>):</strong> <code>lupa pimeja la kiwen sewi</code> = чёрная дыра ➜ метеорит; <code>mi tawa e ona li awen e mi</code> = толчок + щит</span>
+          <span><strong><code>e</code> + <code>ala</code> + <code>ale</code>:</strong> <code>tawa e jan jaki</code> = толчок; <code>tawa ala e ale</code> = заморозить всех; <code>tawa e ona tawa mi</code> = притянуть</span>
+          <span><strong>Предлоги:</strong> <code>kepeken palisa suno</code> (лучом), <code>tan sewi</code> (с неба), <code>lon ma</code> (на земле), <code>sama pipi</code> (как рой)</span>
+        </div>
+
+        <div class="lex-search-row">
+          <input id="lex-search" type="search" autocomplete="off" spellcheck="false"
+            placeholder="Поиск по-русски или на toki pona (напр. огонь, стена, дракон, seli, luka, ala)…">
+        </div>
+
+        <div class="grim-section">
+          <h3>Примеры заклинаний (на Полигоне клик сразу заготавливает)</h3>
+          <div id="lex-examples" class="lex-examples"></div>
+        </div>
+
+        <div class="grim-section">
+          <h3>Все слова (Sitelen Pona · Основа · Модификатор)</h3>
+          <div id="lex-words" class="lex-words-grid"></div>
+        </div>
+
+        <div class="grim-section">
+          <h3>9 Стихийных реакций</h3>
+          <div id="lex-reactions" class="lex-grid three-col"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Pause -->
+    <div id="modal-pause" class="modal-backdrop hidden">
+      <div class="modal-card small-modal" role="dialog" aria-modal="true" aria-labelledby="pause-heading">
+        <h2 id="pause-heading">ПАУЗА</h2>
+        <div class="modal-actions vertical">
+          <button type="button" id="btn-resume" class="btn-primary">Продолжить [Esc]</button>
+          <button type="button" id="btn-pause-grimoire" class="btn-secondary">lipu nimi — Словарь [Tab]</button>
+          <button type="button" id="btn-pause-restart" class="btn-secondary">Начать заново</button>
+          <button type="button" id="btn-pause-menu" class="btn-ghost">Главное меню</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Game Over -->
+    <div id="modal-gameover" class="modal-backdrop hidden">
+      <div class="modal-card small-modal" role="dialog" aria-modal="true" aria-labelledby="go-heading">
+        <h2 id="go-heading">МАГ ПАЛ</h2>
+        <div class="go-stats">
+          <div><span>Волна</span><strong id="go-wave">1</strong></div>
+          <div><span>Свитков заготовлено</span><strong id="go-crafted">0</strong></div>
+          <div><span>Заклинаний применено</span><strong id="go-cast">0</strong></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-go-retry" class="btn-primary">↻ Снова</button>
+          <button type="button" id="btn-go-menu" class="btn-ghost">В меню</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
