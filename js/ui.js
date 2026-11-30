@@ -7,6 +7,8 @@
     constructor(engine) {
       this.engine = engine;
       this.els = {};
+      this.slotEls = [];
+      this._hudCache = {};
       this.lastTagCount = 0;
       this.slotFlashTimers = {};
     }
@@ -45,9 +47,10 @@
         btnPauseLeaveMp: $('btn-pause-leave-mp'),
         mpModeCoop: $('mp-mode-coop'),
         mpModePvp: $('mp-mode-pvp'),
+        mpServerAddr: $('mp-server-addr'),
+        mpRoomsList: $('mp-rooms-list'),
         mpRoomCode: $('mp-room-code'),
         btnMpCopy: $('btn-mp-copy'),
-        btnMpTestTab: $('btn-mp-test-tab'),
         mpJoinInput: $('mp-join-input'),
         mpStatus: $('mp-status'),
         lexSearch: $('lex-search'),
@@ -59,6 +62,16 @@
         goCrafted: $('go-crafted'),
         goCast: $('go-cast'),
       };
+
+      this.slotEls = [];
+      for (let i = 0; i < 4; i++) {
+        this.slotEls.push({
+          card: $(`slot-card-${i}`),
+          nameEl: $(`slot-name-${i}`),
+          metaEl: $(`slot-meta-${i}`),
+          barEl: $(`slot-bar-${i}`),
+        });
+      }
 
       this._populateLexicon('');
       this._bindEvents();
@@ -97,10 +110,7 @@
       });
       bindClick('btn-mp-host', () => {
         if (!Runecaster.Net) return;
-        const code = Runecaster.Net.hostRoom(this.mpSelectedMode || 'coop');
-        if (this.els.mpRoomCode) this.els.mpRoomCode.textContent = code;
-        if (this.els.btnMpCopy) this.els.btnMpCopy.classList.remove('hidden');
-        if (this.els.btnMpTestTab) this.els.btnMpTestTab.classList.remove('hidden');
+        Runecaster.Net.hostRoom(this.mpSelectedMode || 'coop');
       });
       bindClick('btn-mp-copy', () => {
         if (!Runecaster.Net) return;
@@ -108,12 +118,7 @@
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(url).catch(() => {});
         }
-        this.updateMpStatus('waiting', `Ссылка скопирована! Код комнаты: ${Runecaster.Net.code}`);
-      });
-      bindClick('btn-mp-test-tab', () => {
-        if (!Runecaster.Net) return;
-        const url = Runecaster.Net.getInviteUrl();
-        if (url && typeof window.open === 'function') window.open(url, '_blank');
+        this.updateMpStatus('waiting', `Ссылка скопирована (${url})! Код: ${Runecaster.Net.code}`);
       });
       bindClick('btn-mp-join', () => {
         if (!Runecaster.Net) return;
@@ -239,7 +244,7 @@
         });
 
         inp.addEventListener('input', () => {
-          const parsed = Runecaster.Spells.parseTokiPona(inp.value);
+          const parsed = Runecaster.Spells.parseTokiPona(inp.value, this._getLocalUserFunctions());
           const gotNewTag = parsed.tags.length > this.lastTagCount;
           this.lastTagCount = parsed.tags.length;
           Runecaster.Audio.playTypeTick(gotNewTag);
@@ -310,24 +315,31 @@
       }, 150);
     }
 
+    _getLocalUserFunctions() {
+      return (this.engine && this.engine.player && this.engine.player.userFunctions) ||
+        (Runecaster.Spells && Runecaster.Spells.USER_FUNCTIONS) ||
+        {};
+    }
+
     updateLivePreview() {
       const inp = this.els.spellInput;
       if (!inp || !this.els.liveTags || !this.els.liveStats) return;
       const raw = inp.value;
       const trimmed = raw.trim();
+      const userFns = this._getLocalUserFunctions();
 
       // Autocomplete suggestions for current partial word + user-defined macros
       if (this.els.liveSuggest) {
         const trailingMatch = raw.match(/([a-zA-Z0-9_-]+)$/);
         const partial = trailingMatch ? trailingMatch[1].toLowerCase() : '';
         const fnMatches = partial.length >= 1
-          ? Object.keys(Runecaster.Spells.USER_FUNCTIONS || {})
+          ? Object.keys(userFns)
               .filter((fn) => fn.startsWith(partial))
-              .map((fn) => ({ word: fn, ru: `функция: ${Runecaster.Spells.USER_FUNCTIONS[fn]}` }))
+              .map((fn) => ({ word: fn, ru: `функция: ${userFns[fn]}` }))
           : [];
         const wordSuggestions = partial.length >= 1 ? Runecaster.Spells.suggestWords(partial) : [];
         const suggestions = fnMatches.concat(wordSuggestions).slice(0, 6);
-        const exactFn = Runecaster.Spells.USER_FUNCTIONS && Runecaster.Spells.USER_FUNCTIONS[partial];
+        const exactFn = userFns[partial];
         if (suggestions.length > 0 && !Runecaster.Spells.TOKI_LEXICON[partial] && !exactFn) {
           this.els.liveSuggest.innerHTML = suggestions
             .map(
@@ -355,7 +367,7 @@
         return;
       }
 
-      const preview = Runecaster.Spells.compileSpell(trimmed);
+      const preview = Runecaster.Spells.compileSpell(trimmed, userFns);
       const isMajorErr = preview.valid && preview.backfire && preview.backfire.severity === 'major';
       const isDanger = !preview.valid || preview.selfHarm || isMajorErr;
       if (this.els.deck) this.els.deck.classList.toggle('danger-preview', Boolean(isDanger));
@@ -517,25 +529,105 @@
       }
     }
 
-    openMpModal(prefillCode = '') {
+    openMpModal(prefillCode = '', autoJoin = false) {
       this.mpSelectedMode = this.mpSelectedMode || 'coop';
       if (this.els.mpRoomCode) this.els.mpRoomCode.textContent = '-----';
       if (this.els.btnMpCopy) this.els.btnMpCopy.classList.add('hidden');
-      if (this.els.btnMpTestTab) this.els.btnMpTestTab.classList.add('hidden');
       if (this.els.mpJoinInput) {
         this.els.mpJoinInput.value = String(prefillCode || '').toUpperCase();
       }
-      this.updateMpStatus('idle', prefillCode ? 'Нажмите «Войти в комнату» для подключения.' : '');
+      this.updateMpStatus('idle', prefillCode ? 'Подключение к комнате…' : '');
       this.engine.state = 'mp_lobby';
       this.syncState('mp_lobby');
+
+      if (Runecaster.Net) {
+        Runecaster.Net.connectLobby();
+        if (Runecaster.Net.serverInfo) this.renderMpServerInfo(Runecaster.Net.serverInfo);
+        this.renderMpRooms(Runecaster.Net.rooms || []);
+        if (autoJoin && prefillCode) {
+          Runecaster.Net.joinRoom(prefillCode);
+        }
+      }
+    }
+
+    renderMpServerInfo(info) {
+      if (!this.els.mpServerAddr) return;
+      if (!info || !Array.isArray(info.addresses) || info.addresses.length === 0) {
+        this.els.mpServerAddr.textContent = `Порт сервера: ${info && info.port ? info.port : 7777} (TCP)`;
+        return;
+      }
+      const porthole = info.addresses.find((a) => a.isPorthole);
+      const preferred = porthole || info.addresses[0];
+      const label = porthole ? 'Porthole Virtual LAN' : 'LAN адрес';
+      this.els.mpServerAddr.innerHTML = '';
+      this.els.mpServerAddr.appendChild(document.createTextNode(`${label}: `));
+      const strong = document.createElement('strong');
+      strong.textContent = preferred.url;
+      this.els.mpServerAddr.appendChild(strong);
+      this.els.mpServerAddr.appendChild(document.createTextNode(` · TCP порт ${info.port}`));
+    }
+
+    renderMpRooms(rooms) {
+      const box = this.els.mpRoomsList;
+      if (!box) return;
+      const list = Array.isArray(rooms) ? rooms : [];
+      box.innerHTML = '';
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'mp-rooms-empty';
+        empty.textContent = 'Нет открытых комнат';
+        box.appendChild(empty);
+        return;
+      }
+
+      const myCode = Runecaster.Net ? Runecaster.Net.code : '';
+      for (const r of list) {
+        const row = document.createElement('div');
+        row.className = 'mp-room-row';
+
+        const meta = document.createElement('div');
+        meta.className = 'mp-room-meta';
+        const modeIcon = r.subMode === 'pvp' ? '⚔️ PvP' : '🛡 Кооп';
+        const codeEl = document.createElement('strong');
+        codeEl.textContent = r.code;
+        meta.appendChild(codeEl);
+        meta.appendChild(document.createTextNode(` ${modeIcon}`));
+        row.appendChild(meta);
+
+        if (myCode && r.code === myCode) {
+          const own = document.createElement('span');
+          own.className = 'mp-rooms-empty';
+          own.textContent = '(Ваша комната)';
+          row.appendChild(own);
+        } else {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-secondary mp-room-join-btn';
+          btn.textContent = 'Войти';
+          btn.addEventListener('click', () => {
+            Runecaster.Audio.init();
+            if (Runecaster.Net) Runecaster.Net.joinRoom(r.code);
+          });
+          row.appendChild(btn);
+        }
+        box.appendChild(row);
+      }
     }
 
     updateMpStatus(status, msg = '') {
+      const code = Runecaster.Net ? Runecaster.Net.code : '';
+      if (this.els.mpRoomCode) {
+        this.els.mpRoomCode.textContent = status === 'waiting' && code ? code : '-----';
+      }
+      if (this.els.btnMpCopy) {
+        this.els.btnMpCopy.classList.toggle('hidden', !(status === 'waiting' && code));
+      }
+
       if (!this.els.mpStatus) return;
       const labels = {
-        idle: 'Выберите режим и создайте комнату или введите код.',
+        idle: 'Выберите режим и создайте комнату или выберите открытую.',
         creating: 'Создание комнаты…',
-        waiting: `Ожидание второго игрока… Код: ${Runecaster.Net ? Runecaster.Net.code : ''}`,
+        waiting: `Ожидание второго игрока… Код: ${code}`,
         connecting: 'Подключение к комнате…',
         connected: 'Подключено! Запуск игры…',
         disconnected: 'Соединение разорвано.',
@@ -594,93 +686,118 @@
       }
     }
 
+    _setText(key, el, val) {
+      if (!el || this._hudCache[key] === val) return;
+      this._hudCache[key] = val;
+      el.textContent = val;
+    }
+
+    _setStyle(key, el, prop, val) {
+      if (!el || this._hudCache[key] === val) return;
+      this._hudCache[key] = val;
+      el.style[prop] = val;
+    }
+
+    _setClass(key, el, cls, on) {
+      const flag = Boolean(on);
+      if (!el || this._hudCache[key] === flag) return;
+      this._hudCache[key] = flag;
+      el.classList.toggle(cls, flag);
+    }
+
     updateHUD() {
       const e = this.engine;
       const p = e.player;
       if (!p) return;
 
-      this.els.hpFill.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
-      this.els.hpText.textContent = `${Math.ceil(p.hp)} / ${p.maxHp}`;
+      const hpPct = `${Math.round(Math.max(0, (p.hp / p.maxHp) * 100) * 2) / 2}%`;
+      this._setStyle('hpW', this.els.hpFill, 'width', hpPct);
+      this._setText('hpT', this.els.hpText, `${Math.ceil(p.hp)} / ${p.maxHp}`);
 
       const infMana = e.mode === 'sandbox';
-      this.els.manaFill.style.width = infMana ? '100%' : `${Math.max(0, (p.mana / p.maxMana) * 100)}%`;
-      this.els.manaText.textContent = infMana ? '∞' : `${Math.floor(p.mana)} / ${p.maxMana}`;
+      const manaPct = infMana ? '100%' : `${Math.round(Math.max(0, (p.mana / p.maxMana) * 100) * 2) / 2}%`;
+      this._setStyle('manaW', this.els.manaFill, 'width', manaPct);
+      this._setText('manaT', this.els.manaText, infMana ? '∞' : `${Math.floor(p.mana)} / ${p.maxMana}`);
 
       if (e.mp && e.mp.active) {
-        this.els.wave.textContent = e.mp.subMode === 'pvp' ? 'Дуэль PvP' : `Кооп · ${e.wave}`;
+        this._setText('wave', this.els.wave, e.mp.subMode === 'pvp' ? 'Дуэль PvP' : `Кооп · ${e.wave}`);
         if (this.els.hudMpPill && this.els.hudMpK && this.els.hudMpV) {
-          this.els.hudMpPill.classList.remove('hidden');
+          this._setClass('mpPillHid', this.els.hudMpPill, 'hidden', false);
           if (e.mp.subMode === 'pvp') {
-            this.els.hudMpK.textContent = 'Счёт PvP';
-            this.els.hudMpV.textContent = `${e.mp.scores.p1} : ${e.mp.scores.p2}`;
+            this._setText('mpK', this.els.hudMpK, 'Счёт PvP');
+            this._setText('mpV', this.els.hudMpV, `${e.mp.scores.p1} : ${e.mp.scores.p2}`);
           } else {
             const ally = e.remotePlayer;
-            this.els.hudMpK.textContent = 'Союзник';
-            this.els.hudMpV.textContent = ally ? (ally.downed ? 'ПАЛ' : `${Math.ceil(ally.hp)} HP`) : '-';
+            this._setText('mpK', this.els.hudMpK, 'Союзник');
+            this._setText('mpV', this.els.hudMpV, ally ? (ally.downed ? 'ПАЛ' : `${Math.ceil(ally.hp)} HP`) : '-');
           }
         }
       } else {
-        this.els.wave.textContent = e.mode === 'sandbox' ? 'Полигон' : `${e.wave}`;
-        if (this.els.hudMpPill) this.els.hudMpPill.classList.add('hidden');
+        this._setText('wave', this.els.wave, e.mode === 'sandbox' ? 'Полигон' : `${e.wave}`);
+        if (this.els.hudMpPill) this._setClass('mpPillHid', this.els.hudMpPill, 'hidden', true);
       }
 
       if (this.els.deck) {
-        this.els.deck.classList.toggle('typing-focus', e.isTyping);
+        this._setClass('deckType', this.els.deck, 'typing-focus', e.isTyping);
       }
 
       if (this.els.waveBanner) {
         const isWaveMode = e.mode === 'arena' || (e.mp && e.mp.active && e.mp.subMode === 'coop');
         const showBanner = isWaveMode && e.waveDirector.waveBannerTimer > 0 && e.state === 'playing';
-        this.els.waveBanner.classList.toggle('hidden', !showBanner);
+        this._setClass('wBanHid', this.els.waveBanner, 'hidden', !showBanner);
         if (showBanner) {
-          this.els.waveBanner.textContent = e.wave % 3 === 0 ? `ВОЛНА ${e.wave} — БОСС!` : `ВОЛНА ${e.wave}`;
+          this._setText('wBanTxt', this.els.waveBanner, e.wave % 3 === 0 ? `ВОЛНА ${e.wave} — БОСС!` : `ВОЛНА ${e.wave}`);
         }
       }
 
-      const boss = e.enemies.find((en) => en.isBoss);
+      let boss = null;
+      for (let i = 0; i < e.enemies.length; i++) {
+        if (e.enemies[i].isBoss) { boss = e.enemies[i]; break; }
+      }
       if (this.els.bossBar) {
-        this.els.bossBar.classList.toggle('hidden', !boss || e.state !== 'playing');
-        if (boss) {
-          this.els.bossName.textContent = boss.name;
-          this.els.bossHpFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
+        const hideBoss = !boss || e.state !== 'playing';
+        this._setClass('bossHid', this.els.bossBar, 'hidden', hideBoss);
+        if (!hideBoss) {
+          this._setText('bossName', this.els.bossName, boss.name);
+          const bossPct = `${Math.round(Math.max(0, (boss.hp / boss.maxHp) * 100) * 2) / 2}%`;
+          this._setStyle('bossW', this.els.bossHpFill, 'width', bossPct);
         }
       }
 
       for (let i = 0; i < 4; i++) {
         const slot = p.slots[i];
-        const card = document.getElementById(`slot-card-${i}`);
-        const nameEl = document.getElementById(`slot-name-${i}`);
-        const metaEl = document.getElementById(`slot-meta-${i}`);
-        const barEl = document.getElementById(`slot-bar-${i}`);
-        if (!card || !nameEl || !metaEl || !barEl) continue;
+        const refs = this.slotEls[i];
+        if (!refs || !refs.card || !refs.nameEl || !refs.metaEl || !refs.barEl) continue;
+        const { card, nameEl, metaEl, barEl } = refs;
 
-        card.classList.toggle('active-slot', p.activeSlot === i);
+        this._setClass(`sAct${i}`, card, 'active-slot', p.activeSlot === i);
 
         if (slot.status === 'empty') {
-          card.style.borderColor = 'rgba(148, 163, 184, 0.25)';
-          nameEl.textContent = 'lipu ala (пусто)';
-          nameEl.style.color = '#64748b';
-          metaEl.textContent = 'Enter → toki pona';
-          barEl.style.width = '0%';
+          this._setStyle(`sBd${i}`, card, 'borderColor', 'rgba(148, 163, 184, 0.25)');
+          this._setText(`sNm${i}`, nameEl, 'lipu ala (пусто)');
+          this._setStyle(`sNc${i}`, nameEl, 'color', '#64748b');
+          this._setText(`sMt${i}`, metaEl, 'Enter → toki pona');
+          this._setStyle(`sBw${i}`, barEl, 'width', '0%');
         } else if (slot.status === 'brewing') {
-          card.style.borderColor = slot.spell.color;
-          nameEl.textContent = slot.spell.displayName;
-          nameEl.style.color = slot.spell.color;
+          this._setStyle(`sBd${i}`, card, 'borderColor', slot.spell.color);
+          this._setText(`sNm${i}`, nameEl, slot.spell.displayName);
+          this._setStyle(`sNc${i}`, nameEl, 'color', slot.spell.color);
           const left = Math.max(0, slot.brewTime - slot.brewProgress);
-          metaEl.textContent = `Заготовка: ${left.toFixed(1)}с`;
-          barEl.style.background = slot.spell.color;
-          barEl.style.width = `${Math.min(100, (slot.brewProgress / slot.brewTime) * 100)}%`;
+          this._setText(`sMt${i}`, metaEl, `Заготовка: ${left.toFixed(1)}с`);
+          this._setStyle(`sBb${i}`, barEl, 'background', slot.spell.color);
+          const pct = `${Math.round(Math.min(100, (slot.brewProgress / slot.brewTime) * 100))}%`;
+          this._setStyle(`sBw${i}`, barEl, 'width', pct);
         } else {
           const slotMajor = slot.spell.backfire && slot.spell.backfire.severity === 'major';
           const slotDanger = slot.spell.selfHarm || slotMajor;
           const borderCol = slotDanger ? '#f43f5e' : slot.spell.color;
-          card.style.borderColor = borderCol;
-          nameEl.textContent = slot.spell.displayName;
-          nameEl.style.color = borderCol;
+          this._setStyle(`sBd${i}`, card, 'borderColor', borderCol);
+          this._setText(`sNm${i}`, nameEl, slot.spell.displayName);
+          this._setStyle(`sNc${i}`, nameEl, 'color', borderCol);
           const dangerTag = slot.spell.selfHarm ? ' · ☠ ФРЕНДЛИ ФАЕР' : slotMajor ? ' · ☠ СРЫВ' : '';
-          metaEl.textContent = `${slot.charges}/${slot.maxCharges} зар. · ${slot.spell.manaCost}м${dangerTag}`;
-          barEl.style.background = borderCol;
-          barEl.style.width = '100%';
+          this._setText(`sMt${i}`, metaEl, `${slot.charges}/${slot.maxCharges} зар. · ${slot.spell.manaCost}м${dangerTag}`);
+          this._setStyle(`sBb${i}`, barEl, 'background', borderCol);
+          this._setStyle(`sBw${i}`, barEl, 'width', '100%');
         }
       }
     }

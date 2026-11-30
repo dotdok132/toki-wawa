@@ -6,17 +6,23 @@
   class GameRenderer {
     constructor(canvas) {
       this.canvas = canvas;
-      this.ctx = canvas.getContext('2d');
-      this.dpr = Math.min(2, global.devicePixelRatio || 1);
+      this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d');
+      this.dpr = Math.min(1.5, global.devicePixelRatio || 1);
       this.viewW = 1280;
       this.viewH = 720;
       this.floorPattern = null;
+      this._rgbaCache = new Map();
+      this._arenaBgCanvas = null;
+      this._arenaBgW = 0;
+      this._arenaBgH = 0;
+      this._arenaBgBottom = 0;
     }
 
     resize(width, height) {
-      this.dpr = Math.min(2, global.devicePixelRatio || 1);
       this.viewW = Math.max(320, width);
       this.viewH = Math.max(360, height);
+      const rawDpr = global.devicePixelRatio || 1;
+      this.dpr = (this.viewW * this.viewH > 1920 * 1080) ? 1 : Math.min(1.5, rawDpr);
       this.canvas.width = Math.floor(width * this.dpr);
       this.canvas.height = Math.floor(height * this.dpr);
       this.canvas.style.width = width + 'px';
@@ -116,23 +122,54 @@
       ctx.restore();
     }
 
-    _drawArena(ctx, engine, tex, w, h) {
+    _ensureArenaBg(w, h, bottomMargin) {
+      if (
+        this._arenaBgCanvas &&
+        this._arenaBgW === w &&
+        this._arenaBgH === h &&
+        this._arenaBgBottom === bottomMargin
+      ) {
+        return this._arenaBgCanvas;
+      }
+      const bg = this._arenaBgCanvas || global.document.createElement('canvas');
+      bg.width = w;
+      bg.height = h;
+      const bctx = bg.getContext('2d', { alpha: false }) || bg.getContext('2d');
+
       if (this.floorPattern) {
-        ctx.fillStyle = this.floorPattern;
-        ctx.fillRect(0, 0, w, h);
+        bctx.fillStyle = this.floorPattern;
+        bctx.fillRect(0, 0, w, h);
       } else {
-        ctx.fillStyle = '#0c101b';
+        bctx.fillStyle = '#0c101b';
+        bctx.fillRect(0, 0, w, h);
+      }
+
+      const cx = w * 0.5;
+      const cy = (h - bottomMargin) * 0.5 + 10;
+      const vig = bctx.createRadialGradient(cx, cy, 80, cx, cy, Math.max(w, h) * 0.72);
+      vig.addColorStop(0, 'rgba(15, 23, 42, 0.05)');
+      vig.addColorStop(1, 'rgba(3, 5, 11, 0.78)');
+      bctx.fillStyle = vig;
+      bctx.fillRect(0, 0, w, h);
+
+      this._arenaBgCanvas = bg;
+      this._arenaBgW = w;
+      this._arenaBgH = h;
+      this._arenaBgBottom = bottomMargin;
+      return bg;
+    }
+
+    _drawArena(ctx, engine, tex, w, h) {
+      const bg = this._ensureArenaBg(w, h, engine.playBottomMargin);
+      ctx.drawImage(bg, 0, 0);
+
+      if (engine.isTyping) {
+        ctx.fillStyle = 'rgba(14, 116, 144, 0.08)';
         ctx.fillRect(0, 0, w, h);
       }
 
-      // Vignette lighting
       const cx = w * 0.5;
       const cy = (h - engine.playBottomMargin) * 0.5 + 10;
-      const vig = ctx.createRadialGradient(cx, cy, 80, cx, cy, Math.max(w, h) * 0.72);
-      vig.addColorStop(0, engine.isTyping ? 'rgba(14, 116, 144, 0.12)' : 'rgba(15, 23, 42, 0.05)');
-      vig.addColorStop(1, 'rgba(3, 5, 11, 0.78)');
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, w, h);
 
       // Sanctum carved medallion decal
       const decal = tex && tex.get('sanctumDecal');
@@ -147,8 +184,9 @@
     }
 
     _drawCraters(ctx, engine, tex) {
+      if (!engine.craters || engine.craters.length === 0) return;
       const craterImg = tex && tex.get('crater');
-      if (!craterImg || !engine.craters) return;
+      if (!craterImg) return;
       for (let i = 0; i < engine.craters.length; i++) {
         const c = engine.craters[i];
         ctx.save();
@@ -160,12 +198,10 @@
     }
 
     _drawShadow(ctx, x, y, r) {
-      ctx.save();
       ctx.fillStyle = 'rgba(2, 4, 10, 0.52)';
       ctx.beginPath();
       ctx.ellipse(x, y + r * 0.72, r * 0.9, r * 0.36, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     }
 
     _drawBulletTimeOverlay(ctx, engine, w, h) {
@@ -198,6 +234,7 @@
     }
 
     _drawZones(ctx, engine, tex) {
+      if (!engine.zones.length) return;
       for (let i = 0; i < engine.zones.length; i++) {
         const z = engine.zones[i];
         const alpha = Math.min(1, z.life / Math.min(0.6, z.maxLife));
@@ -264,6 +301,7 @@
     }
 
     _drawWalls(ctx, engine, tex) {
+      if (!engine.walls.length) return;
       const pillar = tex && tex.get('wallPillar');
       for (let i = 0; i < engine.walls.length; i++) {
         const w = engine.walls[i];
@@ -298,6 +336,7 @@
     }
 
     _drawMines(ctx, engine, tex) {
+      if (!engine.mines.length) return;
       for (let i = 0; i < engine.mines.length; i++) {
         const m = engine.mines[i];
         this._drawShadow(ctx, m.x, m.y, 14);
@@ -319,6 +358,7 @@
     }
 
     _drawTurrets(ctx, engine, tex) {
+      if (!engine.turrets.length) return;
       const baseImg = tex && tex.get('turretBase');
       const headImg = tex && tex.get('turretHead');
       for (let i = 0; i < engine.turrets.length; i++) {
@@ -345,6 +385,7 @@
     }
 
     _drawMinions(ctx, engine, tex) {
+      if (!engine.minions.length) return;
       for (let i = 0; i < engine.minions.length; i++) {
         const m = engine.minions[i];
         const bob = Math.sin(engine.time * 7 + m.id) * 3;
@@ -363,6 +404,7 @@
     }
 
     _drawSlashes(ctx, engine) {
+      if (!engine.slashes.length) return;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       for (let i = 0; i < engine.slashes.length; i++) {
@@ -385,6 +427,7 @@
     }
 
     _drawPendingMeteors(ctx, engine, tex) {
+      if (!engine.pendingMeteors.length) return;
       const meteorImg = tex && tex.get('meteor');
       for (let i = 0; i < engine.pendingMeteors.length; i++) {
         const m = engine.pendingMeteors[i];
@@ -415,6 +458,7 @@
     }
 
     _drawManaOrbs(ctx, engine, tex) {
+      if (!engine.manaOrbs.length) return;
       const orbImg = tex && tex.get('manaOrb');
       for (let i = 0; i < engine.manaOrbs.length; i++) {
         const o = engine.manaOrbs[i];
@@ -538,17 +582,19 @@
 
       // Orbiting ready-slot sparks
       const readySlots = (p.slots || []).filter((s) => s.status === 'ready');
-      for (let i = 0; i < readySlots.length; i++) {
-        const s = readySlots[i];
-        const a = engine.time * 2.2 + (i * Math.PI * 2) / readySlots.length;
-        const ox = p.x + Math.cos(a) * 30;
-        const oy = p.y + Math.sin(a) * 30;
+      if (readySlots.length > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = (s.spell && s.spell.color) || '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(ox, oy, s.index === p.activeSlot ? 5.5 : 3.5, 0, Math.PI * 2);
-        ctx.fill();
+        for (let i = 0; i < readySlots.length; i++) {
+          const s = readySlots[i];
+          const a = engine.time * 2.2 + (i * Math.PI * 2) / readySlots.length;
+          const ox = p.x + Math.cos(a) * 30;
+          const oy = p.y + Math.sin(a) * 30;
+          ctx.fillStyle = (s.spell && s.spell.color) || '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(ox, oy, s.index === p.activeSlot ? 5.5 : 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       }
 
@@ -663,6 +709,7 @@
     }
 
     _drawWaves(ctx, engine) {
+      if (!engine.waves.length) return;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       for (let i = 0; i < engine.waves.length; i++) {
@@ -678,23 +725,35 @@
     }
 
     _drawProjectiles(ctx, engine, tex) {
-      for (let i = 0; i < engine.projectiles.length; i++) {
-        const pr = engine.projectiles[i];
-        if (pr.trail.length > 1) {
+      if (!engine.projectiles.length) return;
+      const projs = engine.projectiles;
+
+      // Pass 1: batched additive trails
+      let trailsActive = false;
+      for (let i = 0; i < projs.length; i++) {
+        const pr = projs[i];
+        if (!pr.trail || pr.trail.length < 2) continue;
+        if (!trailsActive) {
           ctx.save();
           ctx.globalCompositeOperation = 'lighter';
-          ctx.strokeStyle = this._rgba(pr.color, 0.42);
-          ctx.lineWidth = pr.radius * 0.85;
-          ctx.beginPath();
-          ctx.moveTo(pr.trail[0].x, pr.trail[0].y);
-          for (let t = 1; t < pr.trail.length; t++) {
-            ctx.lineTo(pr.trail[t].x, pr.trail[t].y);
-          }
-          ctx.lineTo(pr.x, pr.y);
-          ctx.stroke();
-          ctx.restore();
+          ctx.lineCap = 'round';
+          trailsActive = true;
         }
+        ctx.strokeStyle = this._rgba(pr.color, 0.42);
+        ctx.lineWidth = pr.radius * 0.85;
+        ctx.beginPath();
+        ctx.moveTo(pr.trail[0].x, pr.trail[0].y);
+        for (let t = 1; t < pr.trail.length; t++) {
+          ctx.lineTo(pr.trail[t].x, pr.trail[t].y);
+        }
+        ctx.lineTo(pr.x, pr.y);
+        ctx.stroke();
+      }
+      if (trailsActive) ctx.restore();
 
+      // Pass 2: projectile sprites / cores & overlays
+      for (let i = 0; i < projs.length; i++) {
+        const pr = projs[i];
         const sprite = !pr.fromEnemy && tex ? tex.get(`proj_${pr.element || 'arcane'}`) : null;
         if (sprite) {
           const ang = pr.orbit ? engine.time * 8 : Math.atan2(pr.vy, pr.vx);
@@ -722,6 +781,7 @@
     }
 
     _drawBeamsAndLightning(ctx, engine) {
+      if (!engine.beams.length && !engine.lightnings.length) return;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
 
@@ -766,26 +826,32 @@
     }
 
     _drawParticles(ctx, engine) {
+      if (!engine.particles.length) return;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       for (let i = 0; i < engine.particles.length; i++) {
         const pt = engine.particles[i];
+        const s = pt.size;
         ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
         ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(pt.x - s, pt.y - s, s * 2, s * 2);
       }
       ctx.restore();
     }
 
     _drawFloatingTexts(ctx, engine) {
+      if (!engine.floatingTexts.length) return;
       ctx.save();
       ctx.textAlign = 'center';
+      let lastFont = '';
       for (let i = 0; i < engine.floatingTexts.length; i++) {
         const ft = engine.floatingTexts[i];
         ctx.globalAlpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
-        ctx.font = `800 ${Math.round(14 * ft.scale)}px Inter, system-ui, sans-serif`;
+        const font = `800 ${Math.round(14 * ft.scale)}px Inter, system-ui, sans-serif`;
+        if (font !== lastFont) {
+          ctx.font = font;
+          lastFont = font;
+        }
         ctx.fillStyle = 'rgba(0,0,0,0.75)';
         ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
         ctx.fillStyle = ft.color;
@@ -818,13 +884,21 @@
     }
 
     _rgba(hex, alpha) {
+      const key = `${hex}|${alpha}`;
+      const cached = this._rgbaCache.get(key);
+      if (cached) return cached;
+      let val;
       if (!hex || hex[0] !== '#' || hex.length !== 7) {
-        return `rgba(56, 189, 248, ${alpha})`;
+        val = `rgba(56, 189, 248, ${alpha})`;
+      } else {
+        const r = parseInt(hex.slice(1, 3), 16);
+        const g = parseInt(hex.slice(3, 5), 16);
+        const b = parseInt(hex.slice(5, 7), 16);
+        val = `rgba(${r}, ${g}, ${b}, ${alpha})`;
       }
-      const r = parseInt(hex.slice(1, 3), 16);
-      const g = parseInt(hex.slice(3, 5), 16);
-      const b = parseInt(hex.slice(5, 7), 16);
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      if (this._rgbaCache.size > 256) this._rgbaCache.clear();
+      this._rgbaCache.set(key, val);
+      return val;
     }
   }
 

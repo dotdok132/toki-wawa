@@ -3,41 +3,33 @@
 
   const Runecaster = (global.Runecaster = global.Runecaster || {});
 
-  const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const PEER_PREFIX = 'tokiwawa-room-';
-  const ICE_SERVERS = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ];
-
   class NetManager {
     constructor() {
       this.role = null;
       this.code = '';
       this.subMode = 'coop';
       this.status = 'idle';
-      this.transport = null;
       this.errorMessage = '';
+      this.rooms = [];
+      this.serverInfo = null;
 
-      this.peer = null;
-      this.conn = null;
-      this.bc = null;
-      this._connectTimer = null;
-      this._peerFallbackTimer = null;
-      this._mockSend = null;
+      this.ws = null;
+      this._pendingAction = null;
 
       this.onStatusChange = null;
       this.onMessage = null;
       this.onConnected = null;
       this.onDisconnected = null;
-    }
+      this.onRoomsChange = null;
+      this.onServerInfo = null;
 
-    generateCode() {
-      let out = '';
-      for (let i = 0; i < 5; i++) {
-        out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+      if (typeof global.addEventListener === 'function') {
+        global.addEventListener('beforeunload', () => {
+          if (this.ws) {
+            try { this.ws.close(1000, 'unload'); } catch (e) {}
+          }
+        });
       }
-      return out;
     }
 
     _notifyStatus(status, msg = '') {
@@ -46,158 +38,157 @@
       if (this.onStatusChange) this.onStatusChange(status, msg);
     }
 
-    _triggerConnected() {
-      if (this._connectTimer) {
-        clearTimeout(this._connectTimer);
-        this._connectTimer = null;
-      }
-      if (this._peerFallbackTimer) {
-        clearTimeout(this._peerFallbackTimer);
-        this._peerFallbackTimer = null;
-      }
-      this._notifyStatus('connected', '');
-      if (this.onConnected) this.onConnected(this.role, this.subMode, this.code);
+    _wsUrl() {
+      if (!global.location || !global.location.host) return '';
+      const proto = global.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${global.location.host}/ws`;
     }
 
-    _openBroadcastChannel(code, asHost) {
-      if (typeof global.BroadcastChannel !== 'function') return false;
-      try {
-        this.bc = new global.BroadcastChannel(`toki-wawa-mp-${code}`);
-      } catch (e) {
+    _sendRaw(obj) {
+      if (this.ws && this.ws.readyState === global.WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify(obj));
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      return false;
+    }
+
+    connectLobby() {
+      if (typeof global.WebSocket !== 'function') {
+        this._notifyStatus('error', 'WebSocket не поддерживается этим браузером');
         return false;
       }
 
-      this.bc.onmessage = (ev) => {
-        const data = ev && ev.data;
-        if (!data || typeof data !== 'object') return;
+      const wsUrl = this._wsUrl();
+      if (!wsUrl) {
+        this._notifyStatus('error', 'Откройте игру через локальный сервер (node server.js -> http://localhost:7777)');
+        return false;
+      }
 
-        if (asHost) {
-          if (data.__bc === 'hello') {
-            if (this.transport === 'peerjs' && this.conn) return;
-            this.transport = 'broadcast';
-            try {
-              this.bc.postMessage({ __bc: 'accepted', subMode: this.subMode });
-            } catch (e) {}
-            if (this.status !== 'connected') {
-              this._triggerConnected();
-            }
+      if (this.ws && (this.ws.readyState === global.WebSocket.OPEN || this.ws.readyState === global.WebSocket.CONNECTING)) {
+        return true;
+      }
+
+      try {
+        const ws = new global.WebSocket(wsUrl);
+        this.ws = ws;
+
+        ws.onopen = () => {
+          if (this.ws !== ws) return;
+          if (this._pendingAction) {
+            const action = this._pendingAction;
+            this._pendingAction = null;
+            this._sendRaw(action);
+          }
+        };
+
+        ws.onmessage = (ev) => {
+          if (this.ws !== ws) return;
+          let msg;
+          try {
+            msg = JSON.parse(ev.data);
+          } catch (e) {
             return;
           }
-          if (data.__bc === 'bye' && this.transport === 'broadcast') {
-            this.transport = null;
-            this._notifyStatus('disconnected', 'Игрок отключился');
-            if (this.onDisconnected) this.onDisconnected();
+          if (!msg || typeof msg !== 'object') return;
+
+          if (msg.type === 'server_info') {
+            this.serverInfo = { port: msg.port, addresses: Array.isArray(msg.addresses) ? msg.addresses : [] };
+            if (this.onServerInfo) this.onServerInfo(this.serverInfo);
             return;
           }
-          if (data.__bc === 'data' && this.transport === 'broadcast') {
-            if (this.onMessage) this.onMessage(data.payload);
-          }
-        } else {
-          if (data.__bc === 'accepted') {
-            if (this.status === 'connected') return;
-            this.transport = 'broadcast';
-            this.subMode = data.subMode || 'coop';
-            if (this.peer) {
-              try { this.peer.destroy(); } catch (e) {}
-              this.peer = null;
-            }
-            this._triggerConnected();
+
+          if (msg.type === 'rooms_list') {
+            this.rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
+            if (this.onRoomsChange) this.onRoomsChange(this.rooms);
             return;
           }
-          if (data.__bc === 'bye' && this.transport === 'broadcast') {
-            this.transport = null;
-            this._notifyStatus('disconnected', 'Хост закрыл комнату');
-            if (this.onDisconnected) this.onDisconnected();
+
+          if (msg.type === 'room_created') {
+            this.role = 'host';
+            this.code = msg.code || '';
+            this.subMode = msg.subMode === 'pvp' ? 'pvp' : 'coop';
+            this._notifyStatus('waiting', `Комната ${this.code} открыта. Ждём второго игрока…`);
             return;
           }
-          if (data.__bc === 'data' && this.transport === 'broadcast') {
-            if (this.onMessage) this.onMessage(data.payload);
+
+          if (msg.type === 'matched') {
+            this.role = msg.role === 'host' ? 'host' : 'guest';
+            this.subMode = msg.subMode === 'pvp' ? 'pvp' : 'coop';
+            this.code = msg.code || this.code;
+            this._notifyStatus('connected', '');
+            if (this.onConnected) this.onConnected(this.role, this.subMode, this.code);
+            return;
           }
-        }
-      };
+
+          if (msg.type === 'relay') {
+            if (this.onMessage) this.onMessage(msg.payload);
+            return;
+          }
+
+          if (msg.type === 'peer_left') {
+            const wasConnected = this.status === 'connected';
+            this.role = null;
+            this.code = '';
+            this._notifyStatus('disconnected', msg.message || 'Второй игрок отключился');
+            if (wasConnected && this.onDisconnected) this.onDisconnected();
+            return;
+          }
+
+          if (msg.type === 'error') {
+            this.role = null;
+            this.code = '';
+            this._notifyStatus('error', msg.message || 'Ошибка сервера');
+          }
+        };
+
+        ws.onclose = () => {
+          if (this.ws !== ws) return;
+          this.ws = null;
+          this._pendingAction = null;
+          const wasActive = this.status === 'connected' || this.status === 'waiting' || this.status === 'connecting';
+          this.role = null;
+          this.code = '';
+          if (wasActive) {
+            const wasConnected = this.status === 'connected';
+            this._notifyStatus('disconnected', 'Нет связи с сервером игры (проверьте, что node server.js запущен)');
+            if (wasConnected && this.onDisconnected) this.onDisconnected();
+          }
+        };
+
+        ws.onerror = () => {
+          if (this.ws !== ws) return;
+          if (this.status !== 'connected') {
+            this._notifyStatus('error', 'Не удалось подключиться к серверу игры (node server.js)');
+          }
+        };
+      } catch (e) {
+        this._notifyStatus('error', 'Ошибка открытия WebSocket-соединения');
+        return false;
+      }
 
       return true;
     }
 
     hostRoom(subMode = 'coop') {
-      this.disconnect(true);
+      const mode = subMode === 'pvp' ? 'pvp' : 'coop';
       this.role = 'host';
-      this.subMode = subMode === 'pvp' ? 'pvp' : 'coop';
-      this.code = this.generateCode();
-      this._notifyStatus('creating', '');
+      this.subMode = mode;
+      this.code = '';
+      this._notifyStatus('creating', 'Создание комнаты на сервере…');
 
-      const hasBc = this._openBroadcastChannel(this.code, true);
+      const action = { type: 'host_room', subMode: mode };
+      if (!this.connectLobby()) return '';
 
-      if (typeof global.Peer === 'function') {
-        try {
-          const peer = new global.Peer(PEER_PREFIX + this.code, {
-            config: { iceServers: ICE_SERVERS },
-          });
-          this.peer = peer;
-
-          peer.on('open', () => {
-            if (this.peer !== peer) return;
-            if (this.status === 'creating') {
-              this._notifyStatus('waiting', '');
-            }
-          });
-
-          peer.on('connection', (conn) => {
-            if (this.peer !== peer) return;
-            if (this.conn && this.status === 'connected') {
-              try { conn.close(); } catch (e) {}
-              return;
-            }
-            this.conn = conn;
-            conn.on('open', () => {
-              if (this.conn !== conn) return;
-              this.transport = 'peerjs';
-              this._triggerConnected();
-            });
-            conn.on('data', (payload) => {
-              if (this.conn !== conn) return;
-              if (this.onMessage) this.onMessage(payload);
-            });
-            conn.on('close', () => {
-              if (this.conn !== conn) return;
-              this.conn = null;
-              if (this.transport === 'peerjs') {
-                this.transport = null;
-                this._notifyStatus('disconnected', 'Игрок отключился');
-                if (this.onDisconnected) this.onDisconnected();
-              }
-            });
-            conn.on('error', () => {
-              if (this.conn !== conn) return;
-              this._notifyStatus('error', 'Ошибка WebRTC-соединения');
-            });
-          });
-
-          peer.on('error', (err) => {
-            if (this.peer !== peer) return;
-            if (hasBc && this.status !== 'connected') {
-              this._notifyStatus('waiting', 'Локальный режим (2 вкладки) готов; онлайн-сигнальный сервер недоступен');
-            } else if (this.status !== 'connected') {
-              const reason = err && err.type ? ` (${err.type})` : '';
-              this._notifyStatus('error', `Не удалось создать онлайн-комнату${reason}`);
-            }
-          });
-        } catch (e) {
-          if (hasBc) {
-            this._notifyStatus('waiting', 'Режим 2 вкладок готов (WebRTC недоступен)');
-          } else {
-            this._notifyStatus('error', 'Не удалось запустить сетевой модуль');
-          }
-        }
+      if (this.ws && this.ws.readyState === global.WebSocket.OPEN) {
+        this._sendRaw(action);
       } else {
-        if (hasBc) {
-          this._notifyStatus('waiting', 'Режим 2 вкладок готов (PeerJS не загружен)');
-        } else {
-          this._notifyStatus('error', 'Ни WebRTC (PeerJS), ни BroadcastChannel недоступны');
-        }
+        this._pendingAction = action;
       }
-
-      return this.code;
+      return '';
     }
 
     joinRoom(rawCode) {
@@ -207,138 +198,34 @@
         return false;
       }
 
-      this.disconnect(true);
       this.role = 'guest';
       this.code = clean;
-      this._notifyStatus('connecting', '');
+      this._notifyStatus('connecting', `Подключение к комнате ${clean}…`);
 
-      const hasBc = this._openBroadcastChannel(clean, false);
-      if (hasBc) {
-        try {
-          this.bc.postMessage({ __bc: 'hello' });
-        } catch (e) {}
+      const action = { type: 'join_room', code: clean };
+      if (!this.connectLobby()) return false;
+
+      if (this.ws && this.ws.readyState === global.WebSocket.OPEN) {
+        this._sendRaw(action);
+      } else {
+        this._pendingAction = action;
       }
-
-      const startPeerJoin = () => {
-        if (this.role !== 'guest' || this.code !== clean || this.status === 'connected') return;
-        if (typeof global.Peer !== 'function') {
-          if (!hasBc) {
-            this._notifyStatus('error', 'PeerJS не загружен и BroadcastChannel недоступен');
-          }
-          return;
-        }
-        try {
-          const peer = new global.Peer({ config: { iceServers: ICE_SERVERS } });
-          this.peer = peer;
-
-          peer.on('open', () => {
-            if (this.peer !== peer || this.status === 'connected') return;
-            const conn = peer.connect(PEER_PREFIX + clean, { reliable: true });
-            this.conn = conn;
-
-            conn.on('open', () => {
-              if (this.conn !== conn || this.status === 'connected') return;
-              this.transport = 'peerjs';
-              this._triggerConnected();
-            });
-            conn.on('data', (payload) => {
-              if (this.conn !== conn) return;
-              if (this.onMessage) this.onMessage(payload);
-            });
-            conn.on('close', () => {
-              if (this.conn !== conn) return;
-              this.conn = null;
-              if (this.transport === 'peerjs') {
-                this.transport = null;
-                this._notifyStatus('disconnected', 'Хост закрыл комнату');
-                if (this.onDisconnected) this.onDisconnected();
-              }
-            });
-            conn.on('error', () => {
-              if (this.conn !== conn) return;
-              if (this.status !== 'connected') {
-                this._notifyStatus('error', 'Ошибка подключения к комнате');
-              }
-            });
-          });
-
-          peer.on('error', () => {
-            if (this.peer !== peer) return;
-            if (this.status !== 'connected') {
-              this._notifyStatus('error', 'Комната не найдена или хост недоступен');
-            }
-          });
-        } catch (e) {
-          if (!hasBc && this.status !== 'connected') {
-            this._notifyStatus('error', 'Ошибка запуска WebRTC');
-          }
-        }
-      };
-
-      this._peerFallbackTimer = setTimeout(startPeerJoin, hasBc ? 180 : 0);
-      this._connectTimer = setTimeout(() => {
-        if (this.status === 'connecting' && this.role === 'guest' && this.code === clean) {
-          this._notifyStatus('error', 'Комната не найдена или хост недоступен');
-        }
-      }, 10000);
-
       return true;
     }
 
-    send(payload) {
-      if (this.transport === 'mock' && typeof this._mockSend === 'function') {
-        this._mockSend(payload);
-        return true;
+    send(payload, opts) {
+      if (this.status !== 'connected') return false;
+      if (opts && opts.droppable && this.ws && this.ws.bufferedAmount > 65536) {
+        return false;
       }
-      if (this.transport === 'peerjs' && this.conn && this.conn.open) {
-        try {
-          this.conn.send(payload);
-          return true;
-        } catch (e) {
-          return false;
-        }
-      }
-      if (this.transport === 'broadcast' && this.bc) {
-        try {
-          this.bc.postMessage({ __bc: 'data', payload });
-          return true;
-        } catch (e) {
-          return false;
-        }
-      }
-      return false;
+      return this._sendRaw({ type: 'relay', payload });
     }
 
     disconnect(silent = false) {
-      if (this._connectTimer) {
-        clearTimeout(this._connectTimer);
-        this._connectTimer = null;
-      }
-      if (this._peerFallbackTimer) {
-        clearTimeout(this._peerFallbackTimer);
-        this._peerFallbackTimer = null;
-      }
-      if (this.bc) {
-        try {
-          if (this.transport === 'broadcast') {
-            this.bc.postMessage({ __bc: 'bye' });
-          }
-          this.bc.close();
-        } catch (e) {}
-        this.bc = null;
-      }
-      if (this.conn) {
-        try { this.conn.close(); } catch (e) {}
-        this.conn = null;
-      }
-      if (this.peer) {
-        try { this.peer.destroy(); } catch (e) {}
-        this.peer = null;
-      }
+      this._pendingAction = null;
+      this._sendRaw({ type: 'leave_room' });
       this.role = null;
       this.code = '';
-      this.transport = null;
-      this._mockSend = null;
       if (!silent) {
         this._notifyStatus('idle', '');
       } else {
@@ -347,10 +234,23 @@
       }
     }
 
-    getInviteUrl() {
+    getShareBaseUrl() {
       if (!global.location) return '';
-      const base = `${global.location.origin || ''}${global.location.pathname || ''}`;
-      return this.code ? `${base}?room=${encodeURIComponent(this.code)}` : base;
+      const host = global.location.hostname;
+      if ((host === 'localhost' || host === '127.0.0.1') && this.serverInfo && Array.isArray(this.serverInfo.addresses) && this.serverInfo.addresses.length > 0) {
+        const preferred = this.serverInfo.addresses.find((a) => a.isPorthole) || this.serverInfo.addresses[0];
+        if (preferred && preferred.ip) {
+          return `http://${preferred.ip}:${this.serverInfo.port}`;
+        }
+      }
+      const cleanPath = (global.location.pathname || '').replace(/\/$/, '');
+      return `${global.location.origin || ''}${cleanPath}`;
+    }
+
+    getInviteUrl() {
+      const base = this.getShareBaseUrl();
+      if (!base) return '';
+      return this.code ? `${base}/?room=${encodeURIComponent(this.code)}` : `${base}/`;
     }
   }
 

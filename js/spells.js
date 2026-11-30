@@ -404,6 +404,14 @@
     Object.keys(USER_FUNCTIONS).forEach((k) => { delete USER_FUNCTIONS[k]; });
   }
 
+  function setUserFunctions(fnMap) {
+    clearUserFunctions();
+    if (!fnMap || typeof fnMap !== 'object') return;
+    Object.entries(fnMap).forEach(([k, v]) => {
+      defineFunction(k, v);
+    });
+  }
+
   const ENTITY_NOUN_TO_KIND = {
     sike: 'projectile',
     lipu: 'projectile',
@@ -596,10 +604,11 @@
     return chunks;
   }
 
-  function expandStatementMacros(stmtText, depth, state) {
+  function expandStatementMacros(stmtText, depth, state, fnTable) {
     const clean = String(stmtText || '').trim();
     if (!clean) return '';
-    if (Object.keys(USER_FUNCTIONS).length === 0) return clean;
+    const fns = fnTable || USER_FUNCTIONS;
+    if (Object.keys(fns).length === 0) return clean;
 
     const tokens = clean.match(/[a-zA-Z0-9_-]+|[();.]/g) || [];
     const out = [];
@@ -607,15 +616,15 @@
       const tok = tokens[i];
       const low = tok.toLowerCase();
       const prev = i > 0 ? tokens[i - 1].toLowerCase() : '';
-      if (low === 'nasin' && i + 1 < tokens.length && USER_FUNCTIONS[tokens[i + 1].toLowerCase()]) {
+      if (low === 'nasin' && i + 1 < tokens.length && fns[tokens[i + 1].toLowerCase()]) {
         continue;
       }
-      if (prev !== 'nimi' && USER_FUNCTIONS[low]) {
+      if (prev !== 'nimi' && fns[low]) {
         if (depth >= 4) {
           state.recursionError = true;
           out.push(tok);
         } else {
-          const expanded = expandStatementMacros(USER_FUNCTIONS[low], depth + 1, state);
+          const expanded = expandStatementMacros(fns[low], depth + 1, state, fns);
           if (/[;.]/.test(expanded)) {
             out.push(`(${expanded})`);
           } else {
@@ -1911,7 +1920,7 @@
     };
   }
 
-  function parseTokiPona(rawText) {
+  function parseTokiPona(rawText, userFunctionsOverride = null) {
     const rawTrimmed = String(rawText || '').trim();
     if (!rawTrimmed) {
       return {
@@ -1923,6 +1932,7 @@
       };
     }
 
+    const activeFns = Object.assign({}, userFunctionsOverride || USER_FUNCTIONS);
     const allUnknown = [];
     const extraErrors = [];
     const grammarReasons = [];
@@ -1951,10 +1961,24 @@
     };
 
     const parseBlock = (blockText, depth) => {
-      const splitRes = splitStatements(stripOuterParens(blockText));
+      const strippedBlock = stripOuterParens(blockText);
+      const splitRes = splitStatements(strippedBlock);
       if (splitRes.parenError) {
         hasMajor = true;
         if (!extraErrors.includes('Незакрытая скобка «( )»')) extraErrors.push('Незакрытая скобка «( )»');
+      }
+
+      if (depth === 0 && splitRes.parts.length > 1) {
+        const wholeDef = strippedBlock.match(/^nasin\s+([a-z0-9_-]+)\s+li\s+(.+)$/i);
+        if (wholeDef) {
+          const fnName = wholeDef[1].toLowerCase();
+          const escaped = fnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const callRe = new RegExp(`(?:^|[^a-z0-9_-])${escaped}(?:$|[^a-z0-9_-])`, 'i');
+          const calledLater = splitRes.parts.slice(1).some((part) => callRe.test(part));
+          if (!calledLater) {
+            splitRes.parts = [strippedBlock];
+          }
+        }
       }
 
       const localSteps = [];
@@ -1969,6 +1993,7 @@
             grammarReasons.push('Пустое тело функции «nasin»');
             continue;
           }
+          activeFns[fnName] = fnBody;
           localSteps.push({
             kind: 'define_fn',
             fnName,
@@ -1988,15 +2013,15 @@
           continue;
         }
 
-        const expanded = expandStatementMacros(rawStmt, depth, macroState);
+        const expanded = expandStatementMacros(rawStmt, depth, macroState, activeFns);
         const strippedExp = stripOuterParens(expanded);
         if (/^(?:la\b)|(?:\bla\s*$)|(?:\bla\s+la\b)/i.test(strippedExp)) {
           hasMajor = true;
           if (!grammarReasons.includes('Сломанный контекст «la»')) grammarReasons.push('Сломанный контекст «la»');
         }
-        const expandedSplit = splitStatements(expanded);
+        const expandedSplit = splitStatements(strippedExp);
         if (expandedSplit.parts.length > 1) {
-          const sub = parseBlock(expanded, depth);
+          const sub = parseBlock(strippedExp, depth);
           for (let k = 0; k < sub.length; k++) localSteps.push(sub[k]);
           continue;
         }
@@ -2440,9 +2465,9 @@
     };
   }
 
-  function compileSpell(rawText) {
+  function compileSpell(rawText, userFunctionsOverride = null) {
     const cleanRaw = String(rawText || '').trim();
-    const parsed = parseTokiPona(cleanRaw);
+    const parsed = parseTokiPona(cleanRaw, userFunctionsOverride);
     if (!parsed.valid) {
       return {
         valid: false,
@@ -2636,6 +2661,7 @@
     USER_FUNCTIONS,
     defineFunction,
     clearUserFunctions,
+    setUserFunctions,
     getGlyphSvg,
     suggestWords,
     parseTokiPona,

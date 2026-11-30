@@ -51,6 +51,11 @@
       this.players = [];
       this.remotePlayer = null;
       this._activeCasterId = 'p1';
+      this._pendingFnSync = {};
+      this._guestTrails = new Map();
+      this._lastSentInputKey = '';
+      this._lastSentPtrKey = '';
+      this._particleCursor = 0;
       this.mp = {
         active: false,
         role: null,
@@ -162,6 +167,8 @@
         pointer: { x: x + (id === 'p2' ? -120 : 120), y, rmbDown: false, lmbDown: false },
         moveKeys: { up: false, down: false, left: false, right: false },
         isTyping: false,
+        userFunctions: {},
+        lastCreated: [],
       };
       const starter = Runecaster.Spells.compileSpell('sike seli');
       starter.charges = 3;
@@ -254,7 +261,47 @@
       return Boolean(en && en.isPlayerProxy && ownerId && en.playerId === ownerId);
     }
 
+    _isLocalPlayer(p) {
+      if (!this.mp || !this.mp.active) return true;
+      const localId = this.mp.role === 'guest' ? 'p2' : 'p1';
+      return Boolean(p && p.id === localId);
+    }
+
+    _definePlayerFunction(p, fnName, fnBody) {
+      const cleanName = String(fnName || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      const cleanBody = String(fnBody || '').trim();
+      if (!cleanName || !cleanBody) return false;
+      if (p) {
+        if (!p.userFunctions) p.userFunctions = {};
+        p.userFunctions[cleanName] = cleanBody;
+      }
+      if (!p || this._isLocalPlayer(p)) {
+        Runecaster.Spells.defineFunction(cleanName, cleanBody);
+      }
+      return true;
+    }
+
+    _isHostileProjectile(pr, ownerId) {
+      return Boolean(pr && (pr.fromEnemy || (ownerId && pr.ownerId && pr.ownerId !== ownerId)));
+    }
+
+    _applyProxyEffect(en, opts) {
+      if (!en || !en.isPlayerProxy || !opts) return;
+      const tp = this._getPlayerById(en.playerId);
+      if (!tp || tp.hp <= 0 || tp.invulnTimer > 0) return;
+      if (opts.freeze > 0) tp.selfFreeze = Math.max(tp.selfFreeze, Math.min(1.4, opts.freeze));
+      if (opts.stun > 0) tp.selfStun = Math.max(tp.selfStun, Math.min(1.1, opts.stun));
+      if (opts.slow > 0) tp.selfSlow = Math.max(tp.selfSlow, Math.min(2.0, opts.slow));
+      if (opts.burn > 0) tp.selfBurn = Math.max(tp.selfBurn, Math.min(3.5, opts.burn));
+      if (opts.poison > 0) tp.selfPoison = Math.max(tp.selfPoison, Math.min(3.5, opts.poison));
+      if (opts.knockVx) tp.knockVx += opts.knockVx;
+      if (opts.knockVy) tp.knockVy += opts.knockVy;
+    }
+
     startGame(mode = 'arena') {
+      if (Runecaster.Spells && Runecaster.Spells.clearUserFunctions) {
+        Runecaster.Spells.clearUserFunctions();
+      }
       this.mp.active = false;
       this.mp.role = null;
       this.mp.pendingEvents = [];
@@ -262,6 +309,11 @@
       this.mp.roundResetTimer = 0;
       this.remotePlayer = null;
       this._activeCasterId = 'p1';
+      this._pendingFnSync = {};
+      this._guestTrails.clear();
+      this._lastSentInputKey = '';
+      this._lastSentPtrKey = '';
+      this._particleCursor = 0;
 
       this.mode = mode;
       this.state = 'playing';
@@ -311,6 +363,14 @@
     }
 
     startMultiplayer(role, subMode = 'coop', roomCode = '') {
+      if (Runecaster.Spells && Runecaster.Spells.clearUserFunctions) {
+        Runecaster.Spells.clearUserFunctions();
+      }
+      this._pendingFnSync = {};
+      this._guestTrails.clear();
+      this._lastSentInputKey = '';
+      this._lastSentPtrKey = '';
+      this._particleCursor = 0;
       this.width = 1280;
       this.height = 720;
       this.mode = subMode === 'pvp' ? 'mp_pvp' : 'mp_coop';
@@ -546,39 +606,58 @@
 
     submitSpellDescription(rawText, preferredSlot = null) {
       const p = this.player;
-      if (!p || this.state !== 'playing') return null;
+      const isLocal = this._isLocalPlayer(p);
+      const canRun = this.state === 'playing' || (!isLocal && this.mp.active && this.mp.role === 'host' && (this.state === 'grimoire' || this.state === 'paused'));
+      if (!p || !canRun) return null;
 
       const text = String(rawText || '').trim();
       if (!text) {
-        this.setTyping(false);
-        if (this.onRequestBlurInput) this.onRequestBlurInput();
+        if (isLocal) {
+          this.setTyping(false);
+          if (this.onRequestBlurInput) this.onRequestBlurInput();
+        }
         return null;
       }
 
       if (this.mp.active && this.mp.role === 'guest') {
+        const preview = Runecaster.Spells.compileSpell(text, p.userFunctions);
+        if (preview.valid && preview.isDefineOnly && (!preview.backfire || preview.backfire.severity !== 'major')) {
+          this._definePlayerFunction(p, preview.fnName, preview.fnBody);
+          if (!this._pendingFnSync) this._pendingFnSync = {};
+          this._pendingFnSync[preview.fnName] = { body: preview.fnBody, expiresAt: Date.now() + 3000 };
+        }
         if (Runecaster.Net && Runecaster.Net.send) {
-          Runecaster.Net.send({ type: 'submit_spell', text, slotIdx: preferredSlot });
+          Runecaster.Net.send({
+            type: 'submit_spell',
+            text,
+            slotIdx: preferredSlot,
+            userFunctions: { ...(p.userFunctions || {}) },
+          });
         }
         this.setTyping(false);
         if (this.onRequestBlurInput) this.onRequestBlurInput();
         return { forwarded: true };
       }
 
-      const spell = Runecaster.Spells.compileSpell(text);
+      const spell = Runecaster.Spells.compileSpell(text, p.userFunctions);
       if (!spell.valid) {
         const reason = (spell.backfire && spell.backfire.reasons[0]) || 'Неизвестные слова';
         this._triggerFriendlyFire(null, reason, 'gibberish');
-        this.setTyping(false);
-        if (this.onRequestBlurInput) this.onRequestBlurInput();
+        if (isLocal) {
+          this.setTyping(false);
+          if (this.onRequestBlurInput) this.onRequestBlurInput();
+        }
         return null;
       }
 
       if (spell.isDefineOnly && (!spell.backfire || spell.backfire.severity !== 'major')) {
-        Runecaster.Spells.defineFunction(spell.fnName, spell.fnBody);
-        Runecaster.Audio.playBrewReady();
+        this._definePlayerFunction(p, spell.fnName, spell.fnBody);
+        if (isLocal) Runecaster.Audio.playBrewReady();
         this._addFloatingText(p.x, p.y - 42, `ФУНКЦИЯ «${spell.fnName}» СОХРАНЕНА!`, '#a78bfa', 1.05);
-        this.setTyping(false);
-        if (this.onRequestBlurInput) this.onRequestBlurInput();
+        if (isLocal) {
+          this.setTyping(false);
+          if (this.onRequestBlurInput) this.onRequestBlurInput();
+        }
         return { isMeta: true };
       }
 
@@ -608,15 +687,17 @@
       this.scrollsCrafted++;
 
       if (instant) {
-        Runecaster.Audio.playBrewReady();
+        if (isLocal) Runecaster.Audio.playBrewReady();
         this._addFloatingText(p.x, p.y - 38, `ГОТОВО [${slotIdx + 1}]: ${spell.displayName}`, spell.color, 1.0);
       } else {
-        Runecaster.Audio.playBrewStart();
+        if (isLocal) Runecaster.Audio.playBrewStart();
         this._addFloatingText(p.x, p.y - 38, `ЗАГОТОВКА [${slotIdx + 1}]…`, spell.color, 0.95);
       }
 
-      this.setTyping(false);
-      if (this.onRequestBlurInput) this.onRequestBlurInput();
+      if (isLocal) {
+        this.setTyping(false);
+        if (this.onRequestBlurInput) this.onRequestBlurInput();
+      }
       return slot;
     }
 
@@ -705,12 +786,21 @@
 
     castSlot(slotIdx) {
       const p = this.player;
-      if (!p || this.state !== 'playing') return;
-      if (p.downed) return;
+      const isLocal = this._isLocalPlayer(p);
+      const canRun = this.state === 'playing' || (!isLocal && this.mp.active && this.mp.role === 'host' && (this.state === 'grimoire' || this.state === 'paused'));
+      if (!p || !canRun) return;
+      if (p.downed || p.hp <= 0) return;
+      if (this.mp.active && this.mp.subMode === 'pvp' && this.mp.roundResetTimer > 0) return;
       if (this.mp.active && this.mp.role === 'guest') {
         p.activeSlot = slotIdx;
+        const gSlot = p.slots[slotIdx];
+        if (gSlot && gSlot.status === 'ready' && this.onSlotFlash) this.onSlotFlash(slotIdx);
         if (Runecaster.Net && Runecaster.Net.send) {
-          Runecaster.Net.send({ type: 'cast_slot', slotIdx });
+          Runecaster.Net.send({
+            type: 'cast_slot',
+            slotIdx,
+            pointer: { x: Math.round(this.pointer.x), y: Math.round(this.pointer.y) },
+          });
         }
         return;
       }
@@ -720,27 +810,27 @@
       p.activeSlot = slotIdx;
 
       if (slot.status === 'empty') {
-        Runecaster.Audio.playCooldownFail();
+        if (isLocal) Runecaster.Audio.playCooldownFail();
         this._addFloatingText(p.x, p.y - 34, `Слот ${slotIdx + 1} пуст — нажми [Enter]`, '#94a3b8', 0.9, -28);
         return;
       }
 
       if (slot.status === 'brewing') {
-        Runecaster.Audio.playCooldownFail();
+        if (isLocal) Runecaster.Audio.playCooldownFail();
         const left = Math.max(0.1, slot.brewTime - slot.brewProgress).toFixed(1);
         this._addFloatingText(p.x, p.y - 34, `Заготовка (${left}с)…`, slot.spell.color, 0.9, -28);
         return;
       }
 
       if (slot.cooldown > 0) {
-        Runecaster.Audio.playCooldownFail();
+        if (isLocal) Runecaster.Audio.playCooldownFail();
         return;
       }
 
       const spell = slot.spell;
       const freeMana = this.mode === 'sandbox';
       if (!freeMana && p.mana < spell.manaCost) {
-        Runecaster.Audio.playCooldownFail();
+        if (isLocal) Runecaster.Audio.playCooldownFail();
         this._addFloatingText(p.x, p.y - 34, 'Мало маны!', '#38bdf8', 0.95, -28);
         return;
       }
@@ -750,7 +840,7 @@
       slot.charges--;
 
       this.spellsCast++;
-      if (this.onSlotFlash) this.onSlotFlash(slotIdx);
+      if (isLocal && this.onSlotFlash) this.onSlotFlash(slotIdx);
 
       const angle = Math.atan2(this.pointer.y - p.y, this.pointer.x - p.x);
       p.aimAngle = angle;
@@ -824,8 +914,9 @@
 
     _executeStep(step, ox, oy, tx, ty, mult, isEcho, hookDepth = 0) {
       if (!step) return;
+      const casterId = this._activeCasterId || (this.player && this.player.id) || 'p1';
       if (step.kind === 'define_fn') {
-        Runecaster.Spells.defineFunction(step.fnName, step.fnBody);
+        this._definePlayerFunction(this.player, step.fnName, step.fnBody);
         return;
       }
       if (step.kind === 'mutate') {
@@ -861,6 +952,7 @@
                   playSound: b === 0,
                   isEcho,
                   hookDepth,
+                  casterId,
                 });
               }
             }
@@ -887,13 +979,14 @@
               playSound: false,
               isEcho,
               hookDepth,
+              casterId,
             });
           }
         }
         return;
       }
 
-      const ownerId = this._activeCasterId || (this.player && this.player.id) || 'p1';
+      const ownerId = casterId;
       if (step.kind === 'spell') step._ownerId = ownerId;
 
       const p0 = this.projectiles.length;
@@ -924,33 +1017,53 @@
           ent.hookDepth = hookDepth;
           if (!ent.hooks) ent.hooks = [];
         }
+        if (this.player) this.player.lastCreated = created;
         this.lastCreated = created;
       }
     }
 
-    _collectPlayerEntities() {
+    _collectPlayerEntities(ownerId = null) {
+      const effOwner = ownerId !== null
+        ? ownerId
+        : (this.mp && this.mp.active ? (this._activeCasterId || (this.player && this.player.id) || null) : null);
+      const belongs = (ent) => !effOwner || !ent.ownerId || ent.ownerId === effOwner;
       const items = [];
       for (let i = 0; i < this.projectiles.length; i++) {
         const pr = this.projectiles[i];
-        if (!pr.fromEnemy) items.push({ type: 'projectile', obj: pr, x: pr.x, y: pr.y });
+        if (!pr.fromEnemy && belongs(pr)) items.push({ type: 'projectile', obj: pr, x: pr.x, y: pr.y });
       }
-      for (let i = 0; i < this.zones.length; i++) items.push({ type: 'zone', obj: this.zones[i], x: this.zones[i].x, y: this.zones[i].y });
-      for (let i = 0; i < this.turrets.length; i++) items.push({ type: 'turret', obj: this.turrets[i], x: this.turrets[i].x, y: this.turrets[i].y });
+      for (let i = 0; i < this.zones.length; i++) {
+        if (belongs(this.zones[i])) items.push({ type: 'zone', obj: this.zones[i], x: this.zones[i].x, y: this.zones[i].y });
+      }
+      for (let i = 0; i < this.turrets.length; i++) {
+        if (belongs(this.turrets[i])) items.push({ type: 'turret', obj: this.turrets[i], x: this.turrets[i].x, y: this.turrets[i].y });
+      }
       for (let i = 0; i < this.walls.length; i++) {
         const w = this.walls[i];
-        items.push({ type: 'wall', obj: w, x: (w.x1 + w.x2) * 0.5, y: (w.y1 + w.y2) * 0.5 });
+        if (belongs(w)) items.push({ type: 'wall', obj: w, x: (w.x1 + w.x2) * 0.5, y: (w.y1 + w.y2) * 0.5 });
       }
-      for (let i = 0; i < this.mines.length; i++) items.push({ type: 'mine', obj: this.mines[i], x: this.mines[i].x, y: this.mines[i].y });
-      for (let i = 0; i < this.minions.length; i++) items.push({ type: 'minion', obj: this.minions[i], x: this.minions[i].x, y: this.minions[i].y });
-      for (let i = 0; i < this.pendingMeteors.length; i++) items.push({ type: 'meteor', obj: this.pendingMeteors[i], x: this.pendingMeteors[i].x, y: this.pendingMeteors[i].y });
+      for (let i = 0; i < this.mines.length; i++) {
+        if (belongs(this.mines[i])) items.push({ type: 'mine', obj: this.mines[i], x: this.mines[i].x, y: this.mines[i].y });
+      }
+      for (let i = 0; i < this.minions.length; i++) {
+        if (belongs(this.minions[i])) items.push({ type: 'minion', obj: this.minions[i], x: this.minions[i].x, y: this.minions[i].y });
+      }
+      for (let i = 0; i < this.pendingMeteors.length; i++) {
+        if (belongs(this.pendingMeteors[i])) items.push({ type: 'meteor', obj: this.pendingMeteors[i], x: this.pendingMeteors[i].x, y: this.pendingMeteors[i].y });
+      }
       return items;
     }
 
-    _selectObjects(selector, cx, cy) {
+    _selectObjects(selector, cx, cy, ownerId = null) {
       if (!selector) return [];
-      const all = this._collectPlayerEntities();
+      const effOwner = ownerId !== null
+        ? ownerId
+        : (this.mp && this.mp.active ? (this._activeCasterId || (this.player && this.player.id) || null) : null);
+      const all = this._collectPlayerEntities(effOwner);
       if (selector.mode === 'last') {
-        const lastSet = new Set(this.lastCreated || []);
+        const ownerP = effOwner ? this._getPlayerById(effOwner) : this.player;
+        const lastList = (ownerP && ownerP.lastCreated) || this.lastCreated || [];
+        const lastSet = new Set(lastList);
         return all.filter((it) => lastSet.has(it.obj));
       }
       if (selector.mode === 'tag') {
@@ -984,9 +1097,10 @@
 
     _executeMutateStep(step, ox, oy, tx, ty) {
       const p = this.player;
+      const ownerId = this._activeCasterId || (p && p.id) || 'p1';
       const cx = this._clampX(tx);
       const cy = this._clampY(ty);
-      const matched = this._selectObjects(step.selector, cx, cy);
+      const matched = this._selectObjects(step.selector, cx, cy, ownerId);
       if (matched.length === 0) {
         if (p) this._addFloatingText(p.x, p.y - 36, `Нет объектов: ${step.selector ? step.selector.label : 'ni'}`, '#94a3b8', 0.9);
         return;
@@ -1012,11 +1126,13 @@
           const blastRad = Math.max(95, obj.blastRadius || (obj.radius ? obj.radius * 1.4 : 110));
           const blastDmg = Math.max(40, Math.round((obj.damage || 45) * 1.35));
           const col = obj.color || '#f43f5e';
+          const detOwner = obj.ownerId || ownerId;
+          const detSpell = obj.spellRef ? { ...obj.spellRef, _ownerId: detOwner } : { _ownerId: detOwner };
           if (this.craters.length >= 18) this.craters.shift();
           this.craters.push({ x: item.x, y: item.y, radius: blastRad * 0.6, life: 5.5, maxLife: 5.5 });
           this.waves.push({ x: item.x, y: item.y, radius: 10, maxRadius: blastRad, color: col, life: 0.34, maxLife: 0.34 });
           this._spawnBurst(item.x, item.y, col, 20, 220);
-          this._areaSpellHit(item.x, item.y, blastRad, blastDmg, obj.spellRef || null);
+          this._areaSpellHit(item.x, item.y, blastRad, blastDmg, detSpell);
           this._fireEntityHooks(obj, 'expire', item.x, item.y, item.x, item.y);
           Runecaster.Audio.playReaction('overload');
           continue;
@@ -1027,8 +1143,15 @@
           const oldDepth = obj.hookDepth || 0;
           const prevLast = this.lastCreated;
           this._removeEntity(item);
+          const elToToki = {
+            fire: 'seli', ice: 'lete', lightning: 'wawa', void: 'pimeja',
+            poison: 'jaki', light: 'suno', water: 'telo', earth: 'kiwen',
+            wind: 'kon', blood: 'moli', nature: 'kasi', time: 'tenpo',
+            cosmic: 'mun', sound: 'kalama', mind: 'pilin',
+          };
+          const elWord = step.elements && step.elements.length ? (elToToki[step.elements[0]] || '') : '';
           const fakeStep = Runecaster.Spells.compileSpell(
-            `${step.transmuteWord || 'sike'} ${step.elements && step.elements.length ? step.elements[0] : ''}`.trim()
+            `${step.transmuteWord || 'sike'} ${elWord}`.trim()
           );
           if (fakeStep && fakeStep.valid) {
             fakeStep.form = step.transmuteForm;
@@ -1203,6 +1326,9 @@
               });
             }
             if (clone) {
+              const cloneOwner = obj.ownerId || ownerId;
+              clone.ownerId = cloneOwner;
+              if (clone.spellRef) clone.spellRef = { ...clone.spellRef, _ownerId: cloneOwner };
               clone.frozenTimer = obj.frozenTimer || 0;
               pair[0].push(clone);
               newClones.push(clone);
@@ -1215,9 +1341,12 @@
       }
 
       if (replacedLast.length > 0) {
+        if (p) p.lastCreated = replacedLast;
         this.lastCreated = replacedLast;
       } else if (newClones.length > 0) {
-        this.lastCreated = matched.map((m) => m.obj).concat(newClones);
+        const updatedLast = matched.map((m) => m.obj).concat(newClones);
+        if (p) p.lastCreated = updatedLast;
+        this.lastCreated = updatedLast;
       }
       Runecaster.Audio.playBrewReady();
     }
@@ -1225,18 +1354,22 @@
     _evaluateCondition(cond) {
       if (!cond) return false;
       const p = this.player;
+      const ownerId = this._activeCasterId || (p && p.id) || null;
+      const hostile = this.enemies.filter((e) => e.hp > 0 && !this._shouldIgnoreTarget(e, ownerId));
       let res = false;
       if (cond.type === 'low_hp') res = p ? (p.hp / p.maxHp) < 0.55 : false;
       else if (cond.type === 'low_mana') res = p ? (p.mana / p.maxMana) < 0.35 : false;
-      else if (cond.type === 'many_enemies') res = this.enemies.length >= 5;
-      else if (cond.type === 'has_boss') res = this.enemies.some((e) => e.isBoss);
-      else if (cond.type === 'enemy_near') res = p ? this.enemies.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 190) : false;
-      else if (cond.type === 'obj_exists') res = this._selectObjects(cond.selector, this.pointer.x, this.pointer.y).length > 0;
+      else if (cond.type === 'many_enemies') res = hostile.length >= 5;
+      else if (cond.type === 'has_boss') res = hostile.some((e) => e.isBoss);
+      else if (cond.type === 'enemy_near') res = p ? hostile.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 190) : false;
+      else if (cond.type === 'obj_exists') res = this._selectObjects(cond.selector, this.pointer.x, this.pointer.y, ownerId).length > 0;
       return cond.negated ? !res : res;
     }
 
     _executeHookStep(step) {
-      const matched = this._selectObjects(step.selector, this.pointer.x, this.pointer.y);
+      const p = this.player;
+      const ownerId = this._activeCasterId || (p && p.id) || null;
+      const matched = this._selectObjects(step.selector, this.pointer.x, this.pointer.y, ownerId);
       if (matched.length === 0) {
         if (this.player) this._addFloatingText(this.player.x, this.player.y - 36, `Нет объектов для хука: ${step.selector.label}`, '#94a3b8', 0.9);
         return;
@@ -1253,31 +1386,40 @@
     _fireEntityHooks(entity, eventName, x, y, tx, ty) {
       if (!entity || !entity.hooks || entity.hooks.length === 0) return;
       if ((entity.hookDepth || 0) >= 2) return;
-      for (let i = 0; i < entity.hooks.length; i++) {
-        const h = entity.hooks[i];
-        if (h.event !== eventName) continue;
-        const acts = h.actionSteps || [];
-        for (let a = 0; a < acts.length; a++) {
-          this._executeStep(acts[a], x, y, tx !== undefined ? tx : x, ty !== undefined ? ty : y, 0.85, false, (entity.hookDepth || 0) + 1);
+      const ownerId = entity.ownerId || (entity.spellRef && entity.spellRef._ownerId) || null;
+      const ownerP = ownerId ? this._getPlayerById(ownerId) : this.player;
+      this._withCaster(ownerP, () => {
+        for (let i = 0; i < entity.hooks.length; i++) {
+          const h = entity.hooks[i];
+          if (h.event !== eventName) continue;
+          const acts = h.actionSteps || [];
+          for (let a = 0; a < acts.length; a++) {
+            this._executeStep(acts[a], x, y, tx !== undefined ? tx : x, ty !== undefined ? ty : y, 0.85, false, (entity.hookDepth || 0) + 1);
+          }
         }
-      }
+      });
     }
 
     _tickEntityHooks(entity, dt, x, y) {
       if (!entity || !entity.hooks || entity.hooks.length === 0) return;
+      const ownerId = entity.ownerId || (entity.spellRef && entity.spellRef._ownerId) || null;
+      const ownerP = ownerId ? this._getPlayerById(ownerId) : this.player;
+      const ptr = (ownerP && ownerP.pointer) || this.pointer;
       if (entity.hooks.some((h) => h.event === 'tick')) {
         entity.tickHookTimer = (entity.tickHookTimer !== undefined ? entity.tickHookTimer : 0.85) - dt;
         if (entity.tickHookTimer <= 0) {
           entity.tickHookTimer = 0.85;
-          let targetX = this.pointer.x;
-          let targetY = this.pointer.y;
-          if (this.enemies.length > 0) {
-            let best = this.enemies[0];
-            let bestD = Infinity;
-            for (let i = 0; i < this.enemies.length; i++) {
-              const d = Math.hypot(this.enemies[i].x - x, this.enemies[i].y - y);
-              if (d < bestD) { bestD = d; best = this.enemies[i]; }
-            }
+          let targetX = ptr.x;
+          let targetY = ptr.y;
+          let best = null;
+          let bestD = Infinity;
+          for (let i = 0; i < this.enemies.length; i++) {
+            const en = this.enemies[i];
+            if (en.hp <= 0 || this._shouldIgnoreTarget(en, ownerId)) continue;
+            const d = Math.hypot(en.x - x, en.y - y);
+            if (d < bestD) { bestD = d; best = en; }
+          }
+          if (best) {
             targetX = best.x;
             targetY = best.y;
           }
@@ -1288,6 +1430,7 @@
       if (entity.nearHookCd <= 0 && entity.hooks.some((h) => h.event === 'near')) {
         for (let i = 0; i < this.enemies.length; i++) {
           const en = this.enemies[i];
+          if (en.hp <= 0 || this._shouldIgnoreTarget(en, ownerId)) continue;
           if (Math.hypot(en.x - x, en.y - y) <= 95 + en.radius) {
             entity.nearHookCd = 0.75;
             this._fireEntityHooks(entity, 'near', x, y, en.x, en.y);
@@ -1566,7 +1709,7 @@
             this.slashes.push({
               x: ox, y: oy, angle, arcHalf: Math.PI, radius: rad, color: spell.color, life: 0.28, maxLife: 0.28,
             });
-            this.projectiles = this.projectiles.filter((pr) => !pr.fromEnemy);
+            this.projectiles = this.projectiles.filter((pr) => !this._isHostileProjectile(pr, ownerId));
             if (liveEnemies.length > 0) {
               for (let i = 0; i < liveEnemies.length; i++) {
                 const en = liveEnemies[i];
@@ -1611,7 +1754,7 @@
           });
           // Cut enemy bullets inside slash arc
           this.projectiles = this.projectiles.filter((pr) => {
-            if (!pr.fromEnemy) return true;
+            if (!this._isHostileProjectile(pr, ownerId)) return true;
             const d = Math.hypot(pr.x - ox, pr.y - oy);
             if (d > rad) return true;
             const pa = Math.atan2(pr.y - oy, pr.x - ox);
@@ -1784,7 +1927,7 @@
             this.waves.push({ x: ox, y: oy, radius: 14, maxRadius: rad, color: spell.color, life: 0.55, maxLife: 0.55 });
             this.waves.push({ x: ox, y: oy, radius: 10, maxRadius: rad * 0.65, color: spell.color, life: 0.38, maxLife: 0.38 });
             if (mods.ricochet || spell.primaryElement === 'void') {
-              this.projectiles = this.projectiles.filter((pr) => !pr.fromEnemy);
+              this.projectiles = this.projectiles.filter((pr) => !this._isHostileProjectile(pr, ownerId));
             }
             for (let i = 0; i < liveEnemies.length; i++) {
               const en = liveEnemies[i];
@@ -1818,7 +1961,7 @@
           const rad = spell.radius;
           this.waves.push({ x: ox, y: oy, radius: 14, maxRadius: rad, color: spell.color, life: 0.36, maxLife: 0.36 });
           if (mods.ricochet || spell.primaryElement === 'void') {
-            this.projectiles = this.projectiles.filter((pr) => !pr.fromEnemy || Math.hypot(pr.x - ox, pr.y - oy) > rad);
+            this.projectiles = this.projectiles.filter((pr) => !this._isHostileProjectile(pr, ownerId) || Math.hypot(pr.x - ox, pr.y - oy) > rad);
           }
           for (let i = 0; i < this.enemies.length; i++) {
             const en = this.enemies[i];
@@ -2179,14 +2322,17 @@
             }
             for (let i = 0; i < this.projectiles.length; i++) {
               const pr = this.projectiles[i];
-              if (pr.fromEnemy) {
+              if (this._isHostileProjectile(pr, ownerId)) {
                 pr.fromEnemy = false;
+                pr.ownerId = ownerId;
+                if (pr.spellRef) pr.spellRef = { ...pr.spellRef, _ownerId: ownerId };
+                if (pr.hitIds) pr.hitIds.clear();
                 pr.reflected = true;
-                pr.vx = -pr.vx * 2.0;
-                pr.vy = -pr.vy * 2.0;
-                pr.damage *= 2.5;
+                pr.vx = -pr.vx * 1.8;
+                pr.vy = -pr.vy * 1.8;
+                pr.damage = Math.round(pr.damage * 1.6);
                 pr.color = '#67e8f9';
-                pr.life = 1.6;
+                pr.life = Math.max(pr.life || 0, 1.6);
               }
             }
             this.waves.push({ x: ox, y: oy, radius: 16, maxRadius: arenaDiag, color: spell.color, life: 0.48, maxLife: 0.48 });
@@ -2297,8 +2443,16 @@
                   this._applySpellHit(en, hitDmg, spell, startX, startY);
                   en.statuses.stun = Math.max(en.statuses.stun, 1.2);
                   const segLen = Math.hypot(sdx, sdy) || 1;
-                  en.vx += (sdx / segLen) * 260;
-                  en.vy += (sdy / segLen) * 260;
+                  if (en.isPlayerProxy) {
+                    this._applyProxyEffect(en, {
+                      stun: 0.85,
+                      knockVx: (sdx / segLen) * 260,
+                      knockVy: (sdy / segLen) * 260,
+                    });
+                  } else {
+                    en.vx += (sdx / segLen) * 260;
+                    en.vy += (sdy / segLen) * 260;
+                  }
                 }
               }
             }
@@ -2763,18 +2917,25 @@
       };
 
       if (reaction.id === 'thermo' || reaction.id === 'acid_blast' || reaction.id === 'magma_quake') {
-        if (reaction.id === 'magma_quake') enemy.statuses.stun = Math.max(enemy.statuses.stun, 1.5);
+        if (reaction.id === 'magma_quake') {
+          enemy.statuses.stun = Math.max(enemy.statuses.stun, 1.5);
+          this._applyProxyEffect(enemy, { stun: 0.9 });
+        }
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
           if (this._shouldIgnoreTarget(other, ownerId)) continue;
           if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
             this._damageReactionTarget(other, rDmg, ownerId);
             if (reaction.id === 'acid_blast') other.armored = false;
-            if (reaction.id === 'magma_quake') other.statuses.stun = Math.max(other.statuses.stun, 1.0);
+            if (reaction.id === 'magma_quake') {
+              other.statuses.stun = Math.max(other.statuses.stun, 1.0);
+              this._applyProxyEffect(other, { stun: 0.7 });
+            }
           }
         }
       } else if (reaction.id === 'deep_freeze') {
         enemy.statuses.freeze = Math.max(enemy.statuses.freeze, 3.0);
+        this._applyProxyEffect(enemy, { freeze: 1.2 });
         this._damageReactionTarget(enemy, Math.round(rDmg * 0.6), ownerId);
       } else if (reaction.id === 'electroshock') {
         const wetFoes = this.enemies.filter((e) => !this._shouldIgnoreTarget(e, ownerId) && (e.id === enemy.id || e.statuses.wet > 0 || Math.hypot(e.x - enemy.x, e.y - enemy.y) < rRad));
@@ -2809,8 +2970,8 @@
             if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
             const nx = d > 1 ? dx / d : 1;
             const ny = d > 1 ? dy / d : 0;
-            other.vx += nx * 320;
-            other.vy += ny * 320;
+            if (other.isPlayerProxy) this._applyProxyEffect(other, { knockVx: nx * 300, knockVy: ny * 300 });
+            else { other.vx += nx * 320; other.vy += ny * 320; }
           }
         }
       } else if (reaction.id === 'void_detonation') {
@@ -2821,14 +2982,15 @@
           const dy = enemy.y - other.y;
           const d = Math.hypot(dx, dy);
           if (d > 5 && d <= rRad * 1.35) {
-            other.vx += (dx / d) * 290;
-            other.vy += (dy / d) * 290;
+            if (other.isPlayerProxy) this._applyProxyEffect(other, { knockVx: (dx / d) * 260, knockVy: (dy / d) * 260 });
+            else { other.vx += (dx / d) * 290; other.vy += (dy / d) * 290; }
             if (other.id !== enemy.id) this._damageReactionTarget(other, Math.round(rDmg * 0.65), ownerId);
           }
         }
       } else if (reaction.id === 'steam_blast') {
         enemy.statuses.chill = Math.max(enemy.statuses.chill, 2.0);
         enemy.statuses.burn = Math.max(enemy.statuses.burn, 2.0);
+        this._applyProxyEffect(enemy, { slow: 1.5, burn: 2.0 });
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
           if (this._shouldIgnoreTarget(other, ownerId)) continue;
@@ -2840,8 +3002,8 @@
             other.statuses.chill = Math.max(other.statuses.chill, 1.5);
             const nx = d > 1 ? dx / d : 1;
             const ny = d > 1 ? dy / d : 0;
-            other.vx += nx * 240;
-            other.vy += ny * 240;
+            if (other.isPlayerProxy) this._applyProxyEffect(other, { slow: 1.2, knockVx: nx * 240, knockVy: ny * 240 });
+            else { other.vx += nx * 240; other.vy += ny * 240; }
           }
         }
       } else if (reaction.id === 'eclipse') {
@@ -2851,8 +3013,8 @@
           const d = Math.hypot(enemy.x - other.x, enemy.y - other.y);
           if (d <= rRad * 1.4) {
             if (!other.isDummy && d > 5) {
-              other.vx += ((enemy.x - other.x) / d) * 260;
-              other.vy += ((enemy.y - other.y) / d) * 260;
+              if (other.isPlayerProxy) this._applyProxyEffect(other, { knockVx: ((enemy.x - other.x) / d) * 240, knockVy: ((enemy.y - other.y) / d) * 240 });
+              else { other.vx += ((enemy.x - other.x) / d) * 260; other.vy += ((enemy.y - other.y) / d) * 260; }
             }
             if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
           }
@@ -2863,11 +3025,13 @@
         }
       } else if (reaction.id === 'blizzard') {
         enemy.statuses.freeze = Math.max(enemy.statuses.freeze, 1.6);
+        this._applyProxyEffect(enemy, { freeze: 1.0 });
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
           if (this._shouldIgnoreTarget(other, ownerId)) continue;
           if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
             other.statuses.chill = Math.max(other.statuses.chill, 2.5);
+            this._applyProxyEffect(other, { slow: 1.5 });
           }
         }
         for (let s = 0; s < 5; s++) {
@@ -2876,6 +3040,7 @@
         }
       } else if (reaction.id === 'thunderclap') {
         enemy.statuses.stun = Math.max(enemy.statuses.stun, 1.4);
+        this._applyProxyEffect(enemy, { stun: 0.85 });
         const pts = [{ x: enemy.x, y: enemy.y }];
         let hits = 0;
         for (let i = 0; i < this.enemies.length && hits < 4; i++) {
@@ -2883,6 +3048,7 @@
           if (this._shouldIgnoreTarget(other, ownerId)) continue;
           if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad * 1.8) {
             other.statuses.stun = Math.max(other.statuses.stun, 0.9);
+            this._applyProxyEffect(other, { stun: 0.65 });
             this._damageReactionTarget(other, Math.round(rDmg * 0.85), ownerId);
             pts.push({ x: other.x, y: other.y });
             hits++;
@@ -2891,12 +3057,14 @@
         if (pts.length > 1) this.lightnings.push({ points: pts, color: '#fde047', life: 0.3, maxLife: 0.3 });
       } else if (reaction.id === 'spore_burst') {
         enemy.statuses.root = Math.max(enemy.statuses.root, 2.0);
+        this._applyProxyEffect(enemy, { freeze: 0.9, poison: 2.5 });
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
           if (this._shouldIgnoreTarget(other, ownerId)) continue;
           if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
             other.statuses.root = Math.max(other.statuses.root, 2.0);
             other.statuses.poison = Math.max(other.statuses.poison, 3.0);
+            this._applyProxyEffect(other, { freeze: 0.8, poison: 2.0 });
           }
         }
         for (let s = 0; s < 5; s++) {
@@ -2916,17 +3084,20 @@
           if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
             if (other.id !== enemy.id) this._damageReactionTarget(other, rDmg, ownerId);
             other.statuses.burn = Math.max(other.statuses.burn, 2.5);
+            this._applyProxyEffect(other, { burn: 2.2 });
           }
         }
         if (casterP) casterP.hp = Math.min(casterP.maxHp, casterP.hp + 10);
       } else if (reaction.id === 'chrono_rift') {
         enemy.statuses.freeze = Math.max(enemy.statuses.freeze, 2.0);
+        this._applyProxyEffect(enemy, { freeze: 1.0 });
         this._damageReactionTarget(enemy, rDmg, ownerId);
         for (let i = 0; i < this.enemies.length; i++) {
           const other = this.enemies[i];
           if (this._shouldIgnoreTarget(other, ownerId)) continue;
           if (other.id !== enemy.id && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= rRad) {
             other.statuses.freeze = Math.max(other.statuses.freeze, 2.0);
+            this._applyProxyEffect(other, { freeze: 1.0 });
             this._damageReactionTarget(other, Math.round(rDmg * 0.75), ownerId);
           }
         }
@@ -2945,6 +3116,27 @@
       }
     }
 
+    _enforceEntityCaps() {
+      const cap = (arr, max) => {
+        if (arr.length > max) arr.splice(0, arr.length - max);
+      };
+      cap(this.projectiles, 140);
+      cap(this.zones, 18);
+      cap(this.turrets, 14);
+      cap(this.walls, 22);
+      cap(this.mines, 24);
+      cap(this.minions, 20);
+      cap(this.pendingMeteors, 28);
+      cap(this.pendingEchoes, 80);
+      cap(this.waves, 35);
+      cap(this.beams, 30);
+      cap(this.lightnings, 30);
+      cap(this.slashes, 30);
+      cap(this.particles, 220);
+      cap(this.floatingTexts, 36);
+      cap(this.craters, 14);
+    }
+
     update(rawDt) {
       const dt = Math.min(rawDt, 0.05);
       this.time += dt;
@@ -2953,47 +3145,107 @@
 
       if (this.mp.active && this.mp.role === 'guest') {
         this._updateVisualEffects(dt);
+        for (let i = 0; i < this.projectiles.length; i++) {
+          const pr = this.projectiles[i];
+          if (pr.frozenTimer > 0) continue;
+          pr.x += (pr.vx || 0) * dt;
+          pr.y += (pr.vy || 0) * dt;
+        }
         if (this.player && this.pointer) {
-          this.player.aimAngle = Math.atan2(this.pointer.y - this.player.y, this.pointer.x - this.player.x);
+          const lp = this.player;
+          lp.aimAngle = Math.atan2(this.pointer.y - lp.y, this.pointer.x - lp.x);
+          if (this.state === 'playing' && !lp.downed && lp.hp > 0 && lp.selfFreeze <= 0 && lp.selfStun <= 0) {
+            const moveSpeed = (lp.selfSlow > 0 ? lp.speed * 0.45 : lp.speed) * (lp.hasteTimer > 0 ? 1.42 : 1.0);
+            const mx = (this.moveKeys.right ? 1 : 0) - (this.moveKeys.left ? 1 : 0);
+            const my = (this.moveKeys.down ? 1 : 0) - (this.moveKeys.up ? 1 : 0);
+            if (mx !== 0 || my !== 0) {
+              const len = Math.hypot(mx, my);
+              lp.x = this._clampX(lp.x + (mx / len) * moveSpeed * dt);
+              lp.y = this._clampY(lp.y + (my / len) * moveSpeed * dt);
+              lp.hasMoveTarget = false;
+            } else {
+              if (this.pointer.rmbDown) {
+                lp.targetX = this._clampX(this.pointer.x);
+                lp.targetY = this._clampY(this.pointer.y);
+                lp.hasMoveTarget = true;
+              }
+              if (lp.hasMoveTarget) {
+                const dx = lp.targetX - lp.x;
+                const dy = lp.targetY - lp.y;
+                const dist = Math.hypot(dx, dy);
+                if (dist <= 6) {
+                  lp.hasMoveTarget = false;
+                } else {
+                  const step = Math.min(dist, moveSpeed * dt);
+                  lp.x = this._clampX(lp.x + (dx / dist) * step);
+                  lp.y = this._clampY(lp.y + (dy / dist) * step);
+                }
+              }
+            }
+          }
         }
         for (let i = 0; i < this.players.length; i++) {
           const pl = this.players[i];
           if (pl.netTargetX !== undefined) {
-            pl.x += (pl.netTargetX - pl.x) * Math.min(1, dt * 18);
-            pl.y += (pl.netTargetY - pl.y) * Math.min(1, dt * 18);
+            const dx = pl.netTargetX - pl.x;
+            const dy = pl.netTargetY - pl.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq > 12100) {
+              pl.x = pl.netTargetX;
+              pl.y = pl.netTargetY;
+            } else {
+              const alpha = Math.min(1, dt * (pl === this.player ? 8 : 20));
+              pl.x += dx * alpha;
+              pl.y += dy * alpha;
+            }
           }
         }
         if (this.state === 'playing' && this.player) {
           this.mp.inputAccum += dt;
-          if (this.mp.inputAccum >= 0.033) {
+          const rx = Math.round(this.pointer.x);
+          const ry = Math.round(this.pointer.y);
+          const stateKey = `${this.moveKeys.up ? 1 : 0}${this.moveKeys.down ? 1 : 0}${this.moveKeys.left ? 1 : 0}${this.moveKeys.right ? 1 : 0}|${this.pointer.rmbDown ? 1 : 0}|${this.isTyping ? 1 : 0}|${this.player.activeSlot || 0}`;
+          const ptrKey = `${rx},${ry}`;
+          const stateChanged = stateKey !== this._lastSentInputKey;
+          const ptrMoved = ptrKey !== this._lastSentPtrKey && this.mp.inputAccum >= 0.033;
+          const keepalive = this.mp.inputAccum >= 0.2;
+          if (stateChanged || ptrMoved || keepalive) {
             this.mp.inputAccum = 0;
+            this._lastSentInputKey = stateKey;
+            this._lastSentPtrKey = ptrKey;
             if (Runecaster.Net && Runecaster.Net.send) {
-              Runecaster.Net.send({
-                type: 'input',
-                moveKeys: { ...this.moveKeys },
-                pointer: {
-                  x: Math.round(this.pointer.x),
-                  y: Math.round(this.pointer.y),
-                  rmbDown: Boolean(this.pointer.rmbDown),
+              Runecaster.Net.send(
+                {
+                  type: 'input',
+                  moveKeys: { ...this.moveKeys },
+                  pointer: { x: rx, y: ry, rmbDown: Boolean(this.pointer.rmbDown) },
+                  isTyping: Boolean(this.isTyping),
+                  activeSlot: this.player.activeSlot || 0,
                 },
-                isTyping: Boolean(this.isTyping),
-                activeSlot: this.player.activeSlot || 0,
-              });
+                { droppable: !stateChanged }
+              );
             }
           }
         }
         return;
       }
 
-      if (this.state !== 'playing' || !this.player) return;
+      const hostMpActive = this.mp.active && this.mp.role === 'host' && (this.state === 'playing' || this.state === 'grimoire' || this.state === 'paused');
+      if ((!hostMpActive && this.state !== 'playing') || !this.player) return;
       if (this.hitstop > 0) { this.hitstop -= dt; return; }
 
       if (this.mp.active && this.mp.role === 'host') {
         const p1 = this._getPlayerById('p1');
         if (p1) {
-          p1.moveKeys = this.moveKeys;
-          p1.pointer = this.pointer;
-          p1.isTyping = this.isTyping;
+          if (this.state === 'playing') {
+            p1.moveKeys = this.moveKeys;
+            p1.pointer = this.pointer;
+            p1.isTyping = this.isTyping;
+          } else {
+            p1.moveKeys = { up: false, down: false, left: false, right: false };
+            if (p1.pointer) p1.pointer.rmbDown = false;
+            p1.isTyping = false;
+          }
         }
         if (this.mp.subMode === 'pvp' && this.mp.roundResetTimer > 0) {
           this.mp.roundResetTimer = Math.max(0, this.mp.roundResetTimer - dt);
@@ -3019,12 +3271,14 @@
         this._updateWaveDirector(simDt);
       }
 
+      this._enforceEntityCaps();
+
       if (this.mp.active && this.mp.role === 'host') {
         this.mp.syncAccum += dt;
         if (this.mp.syncAccum >= 0.04) {
           this.mp.syncAccum = 0;
           if (Runecaster.Net && Runecaster.Net.send) {
-            Runecaster.Net.send(this.serializeState());
+            Runecaster.Net.send(this.serializeState(), { droppable: true });
           }
         }
       }
@@ -3046,6 +3300,7 @@
       this.lightnings = [];
       this.pendingMeteors = [];
       this.pendingEchoes = [];
+      this.lastCreated = [];
       this.mp.roundBanner = '';
 
       const resetOne = (pl, x, aim) => {
@@ -3057,6 +3312,7 @@
         pl.shieldTimer = 0; pl.shieldCharges = 0;
         pl.selfBurn = 0; pl.selfPoison = 0; pl.selfFreeze = 0; pl.selfSlow = 0; pl.selfStun = 0;
         pl.knockVx = 0; pl.knockVy = 0; pl.aimAngle = aim;
+        pl.lastCreated = [];
       };
       resetOne(p1, 320, 0);
       resetOne(p2, 960, Math.PI);
@@ -3528,6 +3784,8 @@
 
       for (let i = this.projectiles.length - 1; i >= 0; i--) {
         const pr = this.projectiles[i];
+        const pOwner = pr.ownerId || (pr.spellRef && pr.spellRef._ownerId) || null;
+        const ownerP = (pOwner ? this._getPlayerById(pOwner) : p) || p;
 
         if (!pr.fromEnemy && pr.frozenTimer > 0) {
           pr.frozenTimer = Math.max(0, pr.frozenTimer - dt);
@@ -3541,13 +3799,28 @@
         }
 
         if (pr.orbit && !pr.fromEnemy) {
+          if (pr._orbitHitTimers && pr._orbitHitTimers.size > 0) {
+            for (const [eid, rem] of pr._orbitHitTimers) {
+              if (rem <= dt) {
+                pr._orbitHitTimers.delete(eid);
+                pr.hitIds.delete(eid);
+              } else {
+                pr._orbitHitTimers.set(eid, rem - dt);
+              }
+            }
+          }
           pr.orbitAngle += pr.orbitSpeed * dt;
           pr.trail.push({ x: pr.x, y: pr.y });
           if (pr.trail.length > 6) pr.trail.shift();
-          pr.x = p.x + Math.cos(pr.orbitAngle) * pr.orbitRadius;
-          pr.y = p.y + Math.sin(pr.orbitAngle) * pr.orbitRadius;
+          pr.x = ownerP.x + Math.cos(pr.orbitAngle) * pr.orbitRadius;
+          pr.y = ownerP.y + Math.sin(pr.orbitAngle) * pr.orbitRadius;
           pr.life -= dt;
-          if (pr.life <= 0) { this.projectiles.splice(i, 1); continue; }
+          this._tickEntityHooks(pr, dt, pr.x, pr.y);
+          if (pr.life <= 0) {
+            this._fireEntityHooks(pr, 'expire', pr.x, pr.y, pr.x, pr.y);
+            this.projectiles.splice(i, 1);
+            continue;
+          }
         } else {
           if (pr.boomerang && !pr.fromEnemy && !pr.boomerangReturning && pr.life < pr.maxLife * 0.55) {
             pr.boomerangReturning = true;
@@ -3555,10 +3828,10 @@
           }
           if (pr.boomerangReturning && !pr.fromEnemy) {
             const spd = Math.hypot(pr.vx, pr.vy) || 550;
-            const a = Math.atan2(p.y - pr.y, p.x - pr.x);
+            const a = Math.atan2(ownerP.y - pr.y, ownerP.x - pr.x);
             pr.vx = Math.cos(a) * spd;
             pr.vy = Math.sin(a) * spd;
-            if (Math.hypot(p.x - pr.x, p.y - pr.y) < p.radius + pr.radius + 6) {
+            if (Math.hypot(ownerP.x - pr.x, ownerP.y - pr.y) < ownerP.radius + pr.radius + 6) {
               this.projectiles.splice(i, 1);
               continue;
             }
@@ -3567,7 +3840,7 @@
             if (pr.targetId) {
               for (let j = 0; j < this.enemies.length; j++) {
                 const en = this.enemies[j];
-                if (en.id === pr.targetId && en.hp > 0 && !pr.hitIds.has(en.id)) {
+                if (en.id === pr.targetId && en.hp > 0 && !pr.hitIds.has(en.id) && !this._shouldIgnoreTarget(en, pOwner)) {
                   nearest = en;
                   break;
                 }
@@ -3578,7 +3851,7 @@
               let bestD = pr.globalHoming ? 2500 : 360;
               for (let j = 0; j < this.enemies.length; j++) {
                 const en = this.enemies[j];
-                if (pr.hitIds.has(en.id)) continue;
+                if (en.hp <= 0 || pr.hitIds.has(en.id) || this._shouldIgnoreTarget(en, pOwner)) continue;
                 const d = Math.hypot(en.x - pr.x, en.y - pr.y);
                 if (d < bestD) { bestD = d; nearest = en; }
               }
@@ -3645,7 +3918,10 @@
           for (let h = 0; h < hitTargets.length; h++) {
             const tp = hitTargets[h];
             if (!tp || tp.downed || tp.hp <= 0) continue;
-            if (Math.hypot(pr.x - tp.x, pr.y - tp.y) <= pr.radius + tp.radius) {
+            const hdx = pr.x - tp.x;
+            const hdy = pr.y - tp.y;
+            const hRad = pr.radius + tp.radius;
+            if (hdx * hdx + hdy * hdy <= hRad * hRad) {
               if (tp.shieldTimer > 0 && tp.shieldCharges > 0 && tp.shieldReflect) {
                 pr.fromEnemy = false;
                 pr.ownerId = tp.id || 'p1';
@@ -3668,23 +3944,51 @@
           }
         } else {
           let consumed = false;
-          const pOwner = pr.ownerId || (pr.spellRef && pr.spellRef._ownerId) || null;
           if (pr.spellRef && pOwner) pr.spellRef._ownerId = pOwner;
           for (let j = 0; j < this.enemies.length; j++) {
             const en = this.enemies[j];
             if (pr.hitIds.has(en.id) || en.hp <= 0 || this._shouldIgnoreTarget(en, pOwner)) continue;
             if (pr.targetId && en.id !== pr.targetId) continue;
-            if (Math.hypot(pr.x - en.x, pr.y - en.y) <= pr.radius + en.radius) {
+            const edx = pr.x - en.x;
+            const edy = pr.y - en.y;
+            const eRad = pr.radius + en.radius;
+            if (edx * edx + edy * edy <= eRad * eRad) {
+              if (en.isPlayerProxy) {
+                const targetP = this._getPlayerById(en.playerId);
+                if (targetP && targetP.hp > 0 && targetP.invulnTimer <= 0 && targetP.shieldTimer > 0 && targetP.shieldCharges > 0 && targetP.shieldReflect) {
+                  targetP.shieldCharges--;
+                  targetP.invulnTimer = 0.25;
+                  if (targetP.shieldCharges <= 0) targetP.shieldTimer = 0;
+                  pr.ownerId = targetP.id;
+                  if (pr.spellRef) pr.spellRef = { ...pr.spellRef, _ownerId: targetP.id };
+                  pr.hitIds.clear();
+                  pr.targetId = null;
+                  pr.reflected = true;
+                  pr.vx = -pr.vx * 1.5;
+                  pr.vy = -pr.vy * 1.5;
+                  pr.damage = Math.round(pr.damage * 1.5);
+                  pr.color = '#67e8f9';
+                  pr.life = Math.max(pr.life || 0, 1.8);
+                  this._addFloatingText(targetP.x, targetP.y - 32, 'ОТРАЖЕНО!', '#67e8f9', 0.95);
+                  this._spawnBurst(targetP.x, targetP.y, '#67e8f9', 12, 140);
+                  Runecaster.Audio.playBrewReady();
+                  break;
+                }
+              }
               if (pr.targetId === en.id) pr.targetId = null;
               pr.hitIds.add(en.id);
               this._applySpellHit(en, pr.damage, pr.spellRef, pr.x, pr.y);
               this._fireEntityHooks(pr, 'hit', pr.x, pr.y, en.x, en.y);
 
               if (pr.explosive && pr.splashRadius > 0) {
+                const srSq = pr.splashRadius * pr.splashRadius;
                 this.waves.push({ x: pr.x, y: pr.y, radius: 8, maxRadius: pr.splashRadius, color: pr.color, life: 0.24, maxLife: 0.24 });
                 for (let k = 0; k < this.enemies.length; k++) {
                   const other = this.enemies[k];
-                  if (other.id !== en.id && !this._shouldIgnoreTarget(other, pOwner) && Math.hypot(other.x - pr.x, other.y - pr.y) <= pr.splashRadius) {
+                  if (other.id === en.id || this._shouldIgnoreTarget(other, pOwner)) continue;
+                  const sdx = other.x - pr.x;
+                  const sdy = other.y - pr.y;
+                  if (sdx * sdx + sdy * sdy <= srSq) {
                     this._applySpellHit(other, Math.round(pr.damage * 0.65), pr.spellRef, pr.x, pr.y);
                   }
                 }
@@ -3721,7 +4025,8 @@
               }
 
               if (pr.orbit) {
-                setTimeout(() => pr.hitIds.delete(en.id), 320);
+                if (!pr._orbitHitTimers) pr._orbitHitTimers = new Map();
+                pr._orbitHitTimers.set(en.id, 0.32);
               } else if (pr.pierce > 0) {
                 pr.pierce--;
               } else if (pr.ricochet > 0) {
@@ -3781,13 +4086,14 @@
     }
 
     _updateEnemies(dt) {
+      const velDecay = Math.pow(0.05, dt);
       for (let i = this.enemies.length - 1; i >= 0; i--) {
         const en = this.enemies[i];
         if (en.isPlayerProxy) {
           if (en._fusionCd > 0) en._fusionCd = Math.max(0, en._fusionCd - dt);
-          ['chill', 'freeze', 'shock', 'voidMark', 'wet', 'wind', 'earth', 'stun', 'root', 'fear', 'curse', 'burn', 'poison'].forEach((k) => {
+          for (const k in en.statuses) {
             if (en.statuses[k] > 0) en.statuses[k] = Math.max(0, en.statuses[k] - dt);
-          });
+          }
           const tp = this._getPlayerById(en.playerId);
           if (tp) {
             en.x = tp.x;
@@ -3805,9 +4111,18 @@
         if (en.statuses.burn > 0) { en.statuses.burn -= dt; en.hp -= en.statuses.burnDmg * dt; }
         if (en.statuses.poison > 0) { en.statuses.poison -= dt; en.hp -= en.statuses.poisonDmg * dt; }
 
-        ['chill', 'freeze', 'shock', 'voidMark', 'wet', 'wind', 'earth', 'stun', 'root', 'fear', 'curse'].forEach((k) => {
-          if (en.statuses[k] > 0) en.statuses[k] = Math.max(0, en.statuses[k] - dt);
-        });
+        const s = en.statuses;
+        if (s.chill > 0) s.chill = Math.max(0, s.chill - dt);
+        if (s.freeze > 0) s.freeze = Math.max(0, s.freeze - dt);
+        if (s.shock > 0) s.shock = Math.max(0, s.shock - dt);
+        if (s.voidMark > 0) s.voidMark = Math.max(0, s.voidMark - dt);
+        if (s.wet > 0) s.wet = Math.max(0, s.wet - dt);
+        if (s.wind > 0) s.wind = Math.max(0, s.wind - dt);
+        if (s.earth > 0) s.earth = Math.max(0, s.earth - dt);
+        if (s.stun > 0) s.stun = Math.max(0, s.stun - dt);
+        if (s.root > 0) s.root = Math.max(0, s.root - dt);
+        if (s.fear > 0) s.fear = Math.max(0, s.fear - dt);
+        if (s.curse > 0) s.curse = Math.max(0, s.curse - dt);
 
         if (en.hp <= 0) { this._handleEnemyDeath(en, i); continue; }
         if (en.isDummy) continue;
@@ -3818,8 +4133,8 @@
         const immobilized = en.statuses.freeze > 0 || en.statuses.stun > 0 || en.statuses.root > 0;
         const speedMod = immobilized ? 0 : en.statuses.chill > 0 ? 0.55 : 1.0;
 
-        en.vx *= Math.pow(0.05, dt);
-        en.vy *= Math.pow(0.05, dt);
+        en.vx *= velDecay;
+        en.vy *= velDecay;
 
         const dx = targetP.x - en.x;
         const dy = targetP.y - en.y;
@@ -4109,18 +4424,25 @@
       Runecaster.Audio.playReaction('overload');
     }
 
+    _swapRemove(arr, idx) {
+      const last = arr.length - 1;
+      if (idx !== last) arr[idx] = arr[last];
+      arr.pop();
+    }
+
     _updateManaOrbs(dt) {
+      const orbDecay = Math.pow(0.08, dt);
       for (let i = this.manaOrbs.length - 1; i >= 0; i--) {
         const orb = this.manaOrbs[i];
         orb.life -= dt;
-        orb.vx *= Math.pow(0.08, dt);
-        orb.vy *= Math.pow(0.08, dt);
+        orb.vx *= orbDecay;
+        orb.vy *= orbDecay;
 
         const p = this._getNearestAlivePlayer(orb.x, orb.y);
         if (!p) {
           orb.x += orb.vx * dt;
           orb.y += orb.vy * dt;
-          if (orb.life <= 0) this.manaOrbs.splice(i, 1);
+          if (orb.life <= 0) this._swapRemove(this.manaOrbs, i);
           continue;
         }
         const dx = p.x - orb.x;
@@ -4138,10 +4460,10 @@
         if (d <= p.radius + orb.radius + 6) {
           p.mana = Math.min(p.maxMana, p.mana + orb.amount);
           p.hp = Math.min(p.maxHp, p.hp + 1.5);
-          this.manaOrbs.splice(i, 1);
+          this._swapRemove(this.manaOrbs, i);
           Runecaster.Audio.playPickup();
         } else if (orb.life <= 0) {
-          this.manaOrbs.splice(i, 1);
+          this._swapRemove(this.manaOrbs, i);
         }
       }
     }
@@ -4152,32 +4474,33 @@
         w.life -= dt;
         const progress = 1 - Math.max(0, w.life / w.maxLife);
         w.radius = w.maxRadius * progress;
-        if (w.life <= 0) this.waves.splice(i, 1);
+        if (w.life <= 0) this._swapRemove(this.waves, i);
       }
       for (let i = this.slashes.length - 1; i >= 0; i--) {
         this.slashes[i].life -= dt;
-        if (this.slashes[i].life <= 0) this.slashes.splice(i, 1);
+        if (this.slashes[i].life <= 0) this._swapRemove(this.slashes, i);
       }
       for (let i = this.beams.length - 1; i >= 0; i--) {
         this.beams[i].life -= dt;
-        if (this.beams[i].life <= 0) this.beams.splice(i, 1);
+        if (this.beams[i].life <= 0) this._swapRemove(this.beams, i);
       }
       for (let i = this.lightnings.length - 1; i >= 0; i--) {
         this.lightnings[i].life -= dt;
-        if (this.lightnings[i].life <= 0) this.lightnings.splice(i, 1);
+        if (this.lightnings[i].life <= 0) this._swapRemove(this.lightnings, i);
       }
       for (let i = this.craters.length - 1; i >= 0; i--) {
         this.craters[i].life -= dt;
         if (this.craters[i].life <= 0) this.craters.splice(i, 1);
       }
+      const ptDecay = Math.pow(0.2, dt);
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const pt = this.particles[i];
         pt.life -= dt;
         pt.x += pt.vx * dt;
         pt.y += pt.vy * dt;
-        pt.vx *= Math.pow(0.2, dt);
-        pt.vy *= Math.pow(0.2, dt);
-        if (pt.life <= 0) this.particles.splice(i, 1);
+        pt.vx *= ptDecay;
+        pt.vy *= ptDecay;
+        if (pt.life <= 0) this._swapRemove(this.particles, i);
       }
       for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
         const ft = this.floatingTexts[i];
@@ -4221,18 +4544,22 @@
 
     _spawnBurst(x, y, color, count, speed) {
       if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
-        this.mp.pendingEvents.push({ k: 'b', x: Math.round(x), y: Math.round(y), color, count: Math.min(18, count), speed: Math.round(speed) });
+        this.mp.pendingEvents.push({ k: 'b', x: Math.round(x), y: Math.round(y), color, count: Math.min(14, count), speed: Math.round(speed) });
       }
+      const maxParticles = 220;
       for (let i = 0; i < count; i++) {
-        if (this.particles.length >= 450) this.particles.shift();
         const ang = Math.random() * Math.PI * 2;
         const spd = speed * (0.35 + Math.random() * 0.75);
-        this.particles.push(
-          Runecaster.Entities.createParticle(
-            x, y, Math.cos(ang) * spd, Math.sin(ang) * spd, color,
-            2 + Math.random() * 3, 0.28 + Math.random() * 0.3
-          )
+        const pt = Runecaster.Entities.createParticle(
+          x, y, Math.cos(ang) * spd, Math.sin(ang) * spd, color,
+          2 + Math.random() * 3, 0.28 + Math.random() * 0.3
         );
+        if (this.particles.length < maxParticles) {
+          this.particles.push(pt);
+        } else {
+          this.particles[this._particleCursor % maxParticles] = pt;
+          this._particleCursor = (this._particleCursor + 1) % maxParticles;
+        }
       }
     }
 
@@ -4240,7 +4567,7 @@
       if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
         this.mp.pendingEvents.push({ k: 'ft', x: Math.round(x), y: Math.round(y), text, color, scale, vy });
       }
-      if (this.floatingTexts.length >= 60) this.floatingTexts.shift();
+      if (this.floatingTexts.length >= 36) this.floatingTexts.shift();
       this.floatingTexts.push(Runecaster.Entities.createFloatingText(x, y, text, color, scale, vy));
     }
 
@@ -4270,8 +4597,21 @@
             p2.activeSlot = msg.activeSlot;
           }
         } else if (msg.type === 'submit_spell') {
+          if (msg.userFunctions && typeof msg.userFunctions === 'object') {
+            if (!p2.userFunctions) p2.userFunctions = {};
+            for (const [fnK, fnV] of Object.entries(msg.userFunctions)) {
+              const cleanK = String(fnK || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+              const cleanV = typeof fnV === 'string' ? fnV.trim() : '';
+              if (cleanK && cleanV) p2.userFunctions[cleanK] = cleanV;
+            }
+          }
           this._withCaster(p2, () => this.submitSpellDescription(msg.text, msg.slotIdx));
+          this.mp.syncAccum = 0.04;
         } else if (msg.type === 'cast_slot') {
+          if (msg.pointer && p2.pointer) {
+            p2.pointer.x = Number(msg.pointer.x) || p2.pointer.x;
+            p2.pointer.y = Number(msg.pointer.y) || p2.pointer.y;
+          }
           this._withCaster(p2, () => this.castSlot(msg.slotIdx));
         } else if (msg.type === 'request_restart') {
           this.restartMultiplayerMatch();
@@ -4310,9 +4650,12 @@
         selfBurn: +(pl.selfBurn || 0).toFixed(2),
         selfPoison: +(pl.selfPoison || 0).toFixed(2),
         selfFreeze: +(pl.selfFreeze || 0).toFixed(2),
+        selfSlow: +(pl.selfSlow || 0).toFixed(2),
         selfStun: +(pl.selfStun || 0).toFixed(2),
+        hasteTimer: +(pl.hasteTimer || 0).toFixed(2),
         hurtFlash: +(pl.hurtFlash || 0).toFixed(2),
         activeSlot: pl.activeSlot || 0,
+        userFunctions: { ...(pl.userFunctions || {}) },
         slots: pl.slots.map((s) => ({
           index: s.index,
           status: s.status,
@@ -4347,19 +4690,24 @@
         spellsCast: this.spellsCast,
         p1: this._serializePlayer(this._getPlayerById('p1')),
         p2: this._serializePlayer(this._getPlayerById('p2')),
-        enemies: this.enemies.filter((e) => !e.isPlayerProxy).map((e) => ({
-          id: e.id, type: e.type, name: e.name, isBoss: e.isBoss, isDummy: e.isDummy,
-          bossVariantIdx: e.bossVariantIdx || 0,
-          x: r(e.x), y: r(e.y), radius: e.radius, hp: r(e.hp), maxHp: e.maxHp,
-          color: e.color, hitFlash: f2(e.hitFlash),
-          shieldHp: r(e.shieldHp || 0), shieldElement: e.shieldElement || null,
-          statuses: { ...e.statuses },
-        })),
+        enemies: this.enemies.filter((e) => !e.isPlayerProxy).map((e) => {
+          const st = {};
+          for (const k in e.statuses) {
+            if (e.statuses[k] > 0) st[k] = f2(e.statuses[k]);
+          }
+          return {
+            id: e.id, type: e.type, name: e.name, isBoss: e.isBoss, isDummy: e.isDummy,
+            bossVariantIdx: e.bossVariantIdx || 0,
+            x: r(e.x), y: r(e.y), radius: e.radius, hp: r(e.hp), maxHp: e.maxHp,
+            color: e.color, hitFlash: f2(e.hitFlash),
+            shieldHp: r(e.shieldHp || 0), shieldElement: e.shieldElement || null,
+            statuses: st,
+          };
+        }),
         projectiles: this.projectiles.map((pr) => ({
           id: pr.id, x: r(pr.x), y: r(pr.y), vx: r(pr.vx), vy: r(pr.vy),
-          radius: pr.radius, color: pr.color, fromEnemy: pr.fromEnemy,
+          radius: pr.radius, color: pr.color, element: pr.element || 'arcane', fromEnemy: pr.fromEnemy,
           tag: pr.tag, frozenTimer: f2(pr.frozenTimer), hooks: pr.hooks && pr.hooks.length ? [1] : [],
-          trail: pr.trail ? pr.trail.slice(-4).map((pt) => ({ x: r(pt.x), y: r(pt.y) })) : [],
         })),
         zones: this.zones.map((z) => ({
           id: z.id, x: r(z.x), y: r(z.y), radius: r(z.radius), color: z.color,
@@ -4413,7 +4761,8 @@
       if (!target || !src) return;
       target.netTargetX = src.x;
       target.netTargetY = src.y;
-      if (Math.hypot(src.x - target.x, src.y - target.y) > 120) {
+      const distSq = (src.x - target.x) * (src.x - target.x) + (src.y - target.y) * (src.y - target.y);
+      if (distSq > (isLocal ? 12100 : 14400)) {
         target.x = src.x;
         target.y = src.y;
       }
@@ -4430,9 +4779,26 @@
       target.selfBurn = src.selfBurn;
       target.selfPoison = src.selfPoison;
       target.selfFreeze = src.selfFreeze;
+      target.selfSlow = src.selfSlow || 0;
       target.selfStun = src.selfStun;
+      target.hasteTimer = src.hasteTimer || 0;
       target.hurtFlash = src.hurtFlash;
       target.activeSlot = src.activeSlot;
+      const merged = src.userFunctions ? { ...src.userFunctions } : {};
+      if (isLocal && this._pendingFnSync) {
+        const now = Date.now();
+        for (const [k, entry] of Object.entries(this._pendingFnSync)) {
+          if (!entry || merged[k] === entry.body || now > entry.expiresAt) {
+            delete this._pendingFnSync[k];
+          } else {
+            merged[k] = entry.body;
+          }
+        }
+      }
+      target.userFunctions = merged;
+      if (isLocal && Runecaster.Spells && Runecaster.Spells.setUserFunctions) {
+        Runecaster.Spells.setUserFunctions(merged);
+      }
       if (Array.isArray(src.slots)) {
         target.slots = src.slots.map((s) => ({
           index: s.index,
@@ -4468,7 +4834,28 @@
       this._applyNetPlayer(p2, snap.p2, true);
 
       this.enemies = snap.enemies || [];
-      this.projectiles = snap.projectiles || [];
+      for (let i = 0; i < this.enemies.length; i++) {
+        if (!this.enemies[i].statuses) this.enemies[i].statuses = {};
+      }
+      const nextProjs = snap.projectiles || [];
+      const liveProjIds = new Set();
+      for (let i = 0; i < nextProjs.length; i++) {
+        const pr = nextProjs[i];
+        liveProjIds.add(pr.id);
+        let tr = this._guestTrails.get(pr.id);
+        if (!tr) {
+          tr = [{ x: pr.x, y: pr.y }];
+          this._guestTrails.set(pr.id, tr);
+        } else {
+          tr.push({ x: pr.x, y: pr.y });
+          if (tr.length > 4) tr.shift();
+        }
+        pr.trail = tr;
+      }
+      for (const id of this._guestTrails.keys()) {
+        if (!liveProjIds.has(id)) this._guestTrails.delete(id);
+      }
+      this.projectiles = nextProjs;
       this.zones = snap.zones || [];
       this.turrets = snap.turrets || [];
       this.walls = snap.walls || [];
@@ -4496,8 +4883,11 @@
         }
       }
 
-      if (snap.state && snap.state !== this.state && (snap.state === 'gameover' || snap.state === 'playing')) {
-        this.state = snap.state;
+      if (snap.state === 'gameover' && this.state !== 'gameover') {
+        this.state = 'gameover';
+        if (this.onStateChange) this.onStateChange(this.state);
+      } else if (snap.state === 'playing' && this.state === 'gameover') {
+        this.state = 'playing';
         if (this.onStateChange) this.onStateChange(this.state);
       }
       if (this.onMpUpdate) this.onMpUpdate();

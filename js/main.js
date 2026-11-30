@@ -21,6 +21,8 @@
       Runecaster.Net.onMessage = (msg) => engine.handleNetMessage(msg);
       Runecaster.Net.onConnected = (role, subMode, code) => ui.onMpConnected(role, subMode, code);
       Runecaster.Net.onDisconnected = () => ui.onMpDisconnected();
+      Runecaster.Net.onRoomsChange = (rooms) => ui.renderMpRooms(rooms);
+      Runecaster.Net.onServerInfo = (info) => ui.renderMpServerInfo(info);
     }
 
     const updatePointerFromEvent = (e) => {
@@ -46,7 +48,7 @@
       const params = new URLSearchParams(global.location.search);
       const roomParam = params.get('room');
       if (roomParam) {
-        setTimeout(() => ui.openMpModal(roomParam), 60);
+        setTimeout(() => ui.openMpModal(roomParam, true), 60);
       }
     }
 

@@ -4,17 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TOKI WAWA — Гримуар Токипоны</title>
-  <link rel="stylesheet" href="styles.css?v=6">
-  <script defer src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script defer src="js/audio.js?v=6"></script>
-  <script defer src="js/spells.js?v=6"></script>
-  <script defer src="js/entities.js?v=6"></script>
-  <script defer src="js/textures.js?v=6"></script>
-  <script defer src="js/net.js?v=6"></script>
-  <script defer src="js/engine.js?v=6"></script>
-  <script defer src="js/renderer.js?v=6"></script>
-  <script defer src="js/ui.js?v=6"></script>
-  <script defer src="js/main.js?v=6"></script>
+  <link rel="stylesheet" href="styles.css?v=10">
+  <script defer src="js/audio.js?v=10"></script>
+  <script defer src="js/spells.js?v=10"></script>
+  <script defer src="js/entities.js?v=10"></script>
+  <script defer src="js/textures.js?v=10"></script>
+  <script defer src="js/net.js?v=10"></script>
+  <script defer src="js/engine.js?v=10"></script>
+  <script defer src="js/renderer.js?v=10"></script>
+  <script defer src="js/ui.js?v=10"></script>
+  <script defer src="js/main.js?v=10"></script>
 </head>
 <body>
   <div id="app">
@@ -146,8 +145,10 @@
     <!-- Modal: Multiplayer Lobby -->
     <div id="modal-mp" class="modal-backdrop hidden">
       <div class="modal-card mp-modal" role="dialog" aria-modal="true" aria-labelledby="mp-heading">
-        <h2 id="mp-heading">МУЛЬТИПЛЕЕР (ОНЛАЙН / 2 ВКЛАДКИ)</h2>
-        <p class="menu-sub">Играйте по интернету (WebRTC P2P по коду комнаты) или сразу вдвоём в 2 вкладках одного браузера.</p>
+        <h2 id="mp-heading">МУЛЬТИПЛЕЕР (LAN / PORTHOLE)</h2>
+        <p class="menu-sub">Друг открывает адрес сервера через Porthole Virtual LAN (или проброшенный порт) и подключается к комнате в 1 клик или по коду.</p>
+
+        <div id="mp-server-addr" class="mp-server-bar">Определение адреса сервера…</div>
 
         <div class="mp-mode-row">
           <button type="button" id="mp-mode-coop" class="mp-mode-btn active">🛡 Кооператив (Волны)</button>
@@ -161,15 +162,17 @@
             <div class="mp-code-box" id="mp-room-code">-----</div>
             <div class="mp-btn-row">
               <button type="button" id="btn-mp-copy" class="btn-secondary hidden">📋 Копировать ссылку</button>
-              <button type="button" id="btn-mp-test-tab" class="btn-ghost hidden">🪟 Открыть 2-ю вкладку</button>
             </div>
           </div>
 
           <div class="mp-panel">
-            <h3>Войти в комнату (Гость)</h3>
+            <h3>Открытые комнаты / Код</h3>
+            <div id="mp-rooms-list" class="mp-rooms-list">
+              <div class="mp-rooms-empty">Нет активных комнат</div>
+            </div>
             <input id="mp-join-input" type="text" maxlength="8" autocomplete="off" spellcheck="false"
               placeholder="Код комнаты (напр. K7P3M)">
-            <button type="button" id="btn-mp-join" class="btn-secondary">Войти в комнату</button>
+            <button type="button" id="btn-mp-join" class="btn-secondary">Войти по коду</button>
           </div>
         </div>
 
