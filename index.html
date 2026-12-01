@@ -2,18 +2,21 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>TOKI WAWA — Гримуар Токипоны</title>
-  <link rel="stylesheet" href="styles.css?v=10">
-  <script defer src="js/audio.js?v=10"></script>
-  <script defer src="js/spells.js?v=10"></script>
-  <script defer src="js/entities.js?v=10"></script>
-  <script defer src="js/textures.js?v=10"></script>
-  <script defer src="js/net.js?v=10"></script>
-  <script defer src="js/engine.js?v=10"></script>
-  <script defer src="js/renderer.js?v=10"></script>
-  <script defer src="js/ui.js?v=10"></script>
-  <script defer src="js/main.js?v=10"></script>
+  <link rel="stylesheet" href="styles.css?v=11">
+  <script defer src="js/audio.js?v=11"></script>
+  <script defer src="js/spells.js?v=11"></script>
+  <script defer src="js/entities.js?v=11"></script>
+  <script defer src="js/textures.js?v=11"></script>
+  <script defer src="js/net.js?v=11"></script>
+  <script defer src="js/engine.js?v=11"></script>
+  <script defer src="js/renderer.js?v=11"></script>
+  <script defer src="js/ui.js?v=11"></script>
+  <script defer src="js/touch.js?v=11"></script>
+  <script defer src="js/main.js?v=11"></script>
 </head>
 <body>
   <div id="app">
@@ -39,6 +42,7 @@
 
       <div class="hud-group">
         <div class="hud-btns">
+          <button type="button" id="btn-touch-toggle" class="icon-btn" title="Сенсорное управление для телефона и планшета">📱 Тач</button>
           <button type="button" id="btn-mute" class="icon-btn" title="Звук [M]">🔊 Звук [M]</button>
           <button type="button" id="btn-grimoire" class="icon-btn" title="lipu nimi — Словарь Токипоны [Tab]">📖 lipu nimi [Tab]</button>
           <button type="button" id="btn-pause" class="icon-btn" title="Пауза [Esc]">⏸ [Esc]</button>
@@ -65,6 +69,31 @@
 
     <!-- Wave Banner -->
     <div id="wave-banner" class="hidden">ВОЛНА 1</div>
+
+    <!-- Touch Controls Overlay (Phone & Tablet) -->
+    <div id="touch-controls" class="hidden" aria-label="Сенсорное управление">
+      <div id="touch-move-zone" class="touch-stick-zone left">
+        <div id="touch-move-base" class="touch-stick-base">
+          <div class="touch-stick-arrows"></div>
+          <div id="touch-move-knob" class="touch-stick-knob"></div>
+        </div>
+        <span class="touch-stick-label">ДВИЖЕНИЕ</span>
+      </div>
+
+      <div class="touch-right-cluster">
+        <button type="button" id="touch-btn-type" class="touch-action-btn" aria-label="Вписать заклинание">
+          <span class="touch-action-ico">✍️</span>
+          <span class="touch-action-txt">Свиток</span>
+        </button>
+
+        <div id="touch-aim-zone" class="touch-stick-zone right">
+          <div id="touch-aim-base" class="touch-stick-base aim">
+            <div id="touch-aim-knob" class="touch-stick-knob aim">⚡</div>
+          </div>
+          <span class="touch-stick-label">ПРИЦЕЛ / КАСТ</span>
+        </div>
+      </div>
+    </div>
 
     <!-- Bottom Spell-Crafting Desk -->
     <footer id="crafting-deck">
@@ -111,7 +140,7 @@
             <div id="live-stats" class="live-stats"></div>
           </div>
           <div class="input-box">
-            <input id="spell-input" type="text" autocomplete="off" spellcheck="false"
+            <input id="spell-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" inputmode="text"
               placeholder="[Enter] Впиши на toki pona: напр. «sike seli tu wan alasa», «akesi seli», «lupa pimeja»">
             <button type="button" id="btn-craft" class="craft-btn">Заготовить [Enter]</button>
           </div>
@@ -127,10 +156,12 @@
         <p class="menu-sub">Здесь магия строится строго на <strong>toki pona</strong> (все 137 слов <em>pu + ku</em>). Каждое слово работает и как <strong>форма</strong> (если стоит первым), и как <strong>свойство</strong> (если стоит дальше). Отличная боевая тренировка языка!</p>
 
         <div class="controls-grid">
-          <div><strong>Enter</strong> — Начать ввод на toki pona (время замедляется!)</div>
-          <div><strong>1 2 3 4 / ЛКМ</strong> — Выпустить заготовленный свиток</div>
-          <div><strong>W A S D / ПКМ</strong> — Движение мага · <strong>Мышь</strong> — Прицел</div>
-          <div><strong>Tab</strong> — Полный словарь (137 слов + Sitelen Pona)</div>
+          <div><strong>Enter / ✍️ Свиток</strong> — Ввод на toki pona (время замедляется!)</div>
+          <div><strong>1–4 / ЛКМ / Тап</strong> — Выбор и каст заготовленного свитка</div>
+          <div><strong>WASD / ПКМ / Стик слева</strong> — Движение мага</div>
+          <div><strong>Мышь / Стик справа / Тап по арене</strong> — Прицел и каст</div>
+          <div><strong>Tab / 📖 lipu nimi</strong> — Полный словарь (137 слов + Sitelen Pona)</div>
+          <div><strong>📱 Тач</strong> — Переключение сенсорного режима (телефон / планшет)</div>
         </div>
 
         <div class="modal-actions">

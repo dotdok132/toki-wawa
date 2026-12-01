@@ -22,6 +22,8 @@
       this.isTyping = false;
       this.pointer = { x: 640, y: 340, rmbDown: false, lmbDown: false };
       this.moveKeys = { up: false, down: false, left: false, right: false };
+      this.moveVec = { x: 0, y: 0 };
+      this.onTypingChange = null;
 
       this.player = null;
       this.enemies = [];
@@ -166,6 +168,7 @@
         hurtFlash: 0,
         pointer: { x: x + (id === 'p2' ? -120 : 120), y, rmbDown: false, lmbDown: false },
         moveKeys: { up: false, down: false, left: false, right: false },
+        moveVec: { x: 0, y: 0 },
         isTyping: false,
         userFunctions: {},
         lastCreated: [],
@@ -381,6 +384,7 @@
       this.shakeMag = 0;
       this.isTyping = false;
       this.moveKeys = { up: false, down: false, left: false, right: false };
+      this.moveVec = { x: 0, y: 0 };
 
       this.mp = {
         active: true,
@@ -601,7 +605,9 @@
       this.isTyping = active;
       if (active) {
         this.moveKeys = { up: false, down: false, left: false, right: false };
+        this.moveVec = { x: 0, y: 0 };
       }
+      if (this.onTypingChange) this.onTypingChange(active);
     }
 
     submitSpellDescription(rawText, preferredSlot = null) {
@@ -771,6 +777,13 @@
       if (code === 'KeyS' || code === 'ArrowDown') this.moveKeys.down = false;
       if (code === 'KeyA' || code === 'ArrowLeft') this.moveKeys.left = false;
       if (code === 'KeyD' || code === 'ArrowRight') this.moveKeys.right = false;
+    }
+
+    selectSlot(slotIdx) {
+      if (!this.player) return;
+      if (slotIdx < 0 || slotIdx >= this.player.slots.length) return;
+      this.player.activeSlot = slotIdx;
+      if (this.onSlotFlash) this.onSlotFlash(slotIdx);
     }
 
     castActiveSlot() {
@@ -3156,12 +3169,22 @@
           lp.aimAngle = Math.atan2(this.pointer.y - lp.y, this.pointer.x - lp.x);
           if (this.state === 'playing' && !lp.downed && lp.hp > 0 && lp.selfFreeze <= 0 && lp.selfStun <= 0) {
             const moveSpeed = (lp.selfSlow > 0 ? lp.speed * 0.45 : lp.speed) * (lp.hasteTimer > 0 ? 1.42 : 1.0);
-            const mx = (this.moveKeys.right ? 1 : 0) - (this.moveKeys.left ? 1 : 0);
-            const my = (this.moveKeys.down ? 1 : 0) - (this.moveKeys.up ? 1 : 0);
-            if (mx !== 0 || my !== 0) {
-              const len = Math.hypot(mx, my);
-              lp.x = this._clampX(lp.x + (mx / len) * moveSpeed * dt);
-              lp.y = this._clampY(lp.y + (my / len) * moveSpeed * dt);
+            let mx = (this.moveKeys.right ? 1 : 0) - (this.moveKeys.left ? 1 : 0);
+            let my = (this.moveKeys.down ? 1 : 0) - (this.moveKeys.up ? 1 : 0);
+            let mvLen = Math.hypot(mx, my);
+            if (mvLen === 0 && this.moveVec) {
+              const vx = this.moveVec.x || 0;
+              const vy = this.moveVec.y || 0;
+              const vLen = Math.hypot(vx, vy);
+              if (vLen > 0.05) {
+                mx = vx;
+                my = vy;
+                mvLen = Math.max(1, vLen);
+              }
+            }
+            if (mvLen > 0) {
+              lp.x = this._clampX(lp.x + (mx / mvLen) * moveSpeed * dt);
+              lp.y = this._clampY(lp.y + (my / mvLen) * moveSpeed * dt);
               lp.hasMoveTarget = false;
             } else {
               if (this.pointer.rmbDown) {
@@ -3204,7 +3227,9 @@
           this.mp.inputAccum += dt;
           const rx = Math.round(this.pointer.x);
           const ry = Math.round(this.pointer.y);
-          const stateKey = `${this.moveKeys.up ? 1 : 0}${this.moveKeys.down ? 1 : 0}${this.moveKeys.left ? 1 : 0}${this.moveKeys.right ? 1 : 0}|${this.pointer.rmbDown ? 1 : 0}|${this.isTyping ? 1 : 0}|${this.player.activeSlot || 0}`;
+          const mvx = Math.round(((this.moveVec && this.moveVec.x) || 0) * 20) / 20;
+          const mvy = Math.round(((this.moveVec && this.moveVec.y) || 0) * 20) / 20;
+          const stateKey = `${this.moveKeys.up ? 1 : 0}${this.moveKeys.down ? 1 : 0}${this.moveKeys.left ? 1 : 0}${this.moveKeys.right ? 1 : 0}|${mvx},${mvy}|${this.pointer.rmbDown ? 1 : 0}|${this.isTyping ? 1 : 0}|${this.player.activeSlot || 0}`;
           const ptrKey = `${rx},${ry}`;
           const stateChanged = stateKey !== this._lastSentInputKey;
           const ptrMoved = ptrKey !== this._lastSentPtrKey && this.mp.inputAccum >= 0.033;
@@ -3218,6 +3243,7 @@
                 {
                   type: 'input',
                   moveKeys: { ...this.moveKeys },
+                  moveVec: { x: mvx, y: mvy },
                   pointer: { x: rx, y: ry, rmbDown: Boolean(this.pointer.rmbDown) },
                   isTyping: Boolean(this.isTyping),
                   activeSlot: this.player.activeSlot || 0,
@@ -3239,10 +3265,12 @@
         if (p1) {
           if (this.state === 'playing') {
             p1.moveKeys = this.moveKeys;
+            p1.moveVec = this.moveVec;
             p1.pointer = this.pointer;
             p1.isTyping = this.isTyping;
           } else {
             p1.moveKeys = { up: false, down: false, left: false, right: false };
+            p1.moveVec = { x: 0, y: 0 };
             if (p1.pointer) p1.pointer.rmbDown = false;
             p1.isTyping = false;
           }
@@ -3382,6 +3410,7 @@
       p.mana = Math.min(p.maxMana, p.mana + p.manaRegen * dt);
       const ptr = (this.mp.active && p.pointer) ? p.pointer : this.pointer;
       const mKeys = (this.mp.active && p.moveKeys) ? p.moveKeys : this.moveKeys;
+      const mVec = (this.mp.active && p.moveVec) ? p.moveVec : this.moveVec;
       p.aimAngle = Math.atan2(ptr.y - p.y, ptr.x - p.x);
 
       if (p.selfFreeze > 0 || p.selfStun > 0) {
@@ -3390,12 +3419,22 @@
       }
 
       const moveSpeed = (p.selfSlow > 0 ? p.speed * 0.45 : p.speed) * (p.hasteTimer > 0 ? 1.42 : 1.0);
-      const mx = (mKeys.right ? 1 : 0) - (mKeys.left ? 1 : 0);
-      const my = (mKeys.down ? 1 : 0) - (mKeys.up ? 1 : 0);
-      if (mx !== 0 || my !== 0) {
-        const len = Math.hypot(mx, my);
-        p.x = this._clampX(p.x + (mx / len) * moveSpeed * dt);
-        p.y = this._clampY(p.y + (my / len) * moveSpeed * dt);
+      let mx = (mKeys.right ? 1 : 0) - (mKeys.left ? 1 : 0);
+      let my = (mKeys.down ? 1 : 0) - (mKeys.up ? 1 : 0);
+      let mvLen = Math.hypot(mx, my);
+      if (mvLen === 0 && mVec) {
+        const vx = mVec.x || 0;
+        const vy = mVec.y || 0;
+        const vLen = Math.hypot(vx, vy);
+        if (vLen > 0.05) {
+          mx = vx;
+          my = vy;
+          mvLen = Math.max(1, vLen);
+        }
+      }
+      if (mvLen > 0) {
+        p.x = this._clampX(p.x + (mx / mvLen) * moveSpeed * dt);
+        p.y = this._clampY(p.y + (my / mvLen) * moveSpeed * dt);
         p.hasMoveTarget = false;
       } else {
         if (ptr.rmbDown) {
@@ -4584,6 +4623,16 @@
               left: Boolean(msg.moveKeys.left),
               right: Boolean(msg.moveKeys.right),
             };
+          }
+          if (msg.moveVec) {
+            const vx = Number(msg.moveVec.x) || 0;
+            const vy = Number(msg.moveVec.y) || 0;
+            p2.moveVec = {
+              x: Math.max(-1, Math.min(1, vx)),
+              y: Math.max(-1, Math.min(1, vy)),
+            };
+          } else {
+            p2.moveVec = { x: 0, y: 0 };
           }
           if (msg.pointer) {
             p2.pointer = {

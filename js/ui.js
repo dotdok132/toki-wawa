@@ -213,7 +213,18 @@
             ev.currentTarget.blur();
             if (e.state !== 'playing') return;
             Runecaster.Audio.init();
-            e.castSlot(i);
+            const isTouchMode = document.body.classList.contains('touch-mode');
+            if (isTouchMode && e.player && e.player.activeSlot !== i) {
+              const slot = e.player.slots[i];
+              if (slot && slot.status === 'empty') {
+                e.selectSlot(i);
+                this.focusInput();
+              } else {
+                e.selectSlot(i);
+              }
+            } else {
+              e.castSlot(i);
+            }
           });
         }
       }
@@ -347,7 +358,7 @@
             )
             .join('');
           this.els.liveSuggest.querySelectorAll('[data-suggest]').forEach((btn) => {
-            btn.addEventListener('mousedown', (ev) => {
+            btn.addEventListener('pointerdown', (ev) => {
               ev.preventDefault();
               const chosen = btn.getAttribute('data-suggest');
               inp.value = raw.replace(/([a-zA-Z0-9_-]+)$/, chosen + ' ');
@@ -671,7 +682,7 @@
         this.els.hudMpPill.classList.toggle('hidden', !(e.mp && e.mp.active && state === 'playing'));
       }
 
-      if (state === 'grimoire' && this.els.lexSearch) {
+      if (state === 'grimoire' && this.els.lexSearch && !document.body.classList.contains('touch-mode')) {
         setTimeout(() => this.els.lexSearch.focus(), 30);
       }
 
@@ -683,6 +694,10 @@
 
       if (this.els.sandboxPanel) {
         this.els.sandboxPanel.classList.toggle('hidden', !(e.mode === 'sandbox' && state === 'playing'));
+      }
+
+      if (this.onStateSynced) {
+        this.onStateSynced(state);
       }
     }
 

@@ -8,8 +8,21 @@
     const engine = Runecaster.Engine;
     const renderer = new Runecaster.Renderer(canvas);
     const ui = new Runecaster.UI(engine);
+    const touchControls = Runecaster.TouchControls
+      ? new Runecaster.TouchControls(engine, renderer, ui, canvas)
+      : null;
 
     ui.init();
+    if (touchControls) {
+      touchControls.init();
+      ui.onStateSynced = () => {
+        touchControls.syncVisibility();
+        touchControls.updateLayoutMetrics();
+      };
+      engine.onTypingChange = () => {
+        touchControls.syncVisibility();
+      };
+    }
 
     engine.onStateChange = (state) => ui.syncState(state);
     engine.onRequestFocusInput = () => ui.focusInput();
@@ -37,6 +50,7 @@
     function handleResize() {
       const w = global.innerWidth;
       const h = global.innerHeight;
+      if (touchControls) touchControls.updateLayoutMetrics();
       engine.resize(w, h);
       renderer.resize(w, h);
     }
@@ -71,9 +85,13 @@
       engine.handleKeyUp(e);
     });
 
-    canvas.addEventListener('mousemove', updatePointerFromEvent);
+    canvas.addEventListener('mousemove', (e) => {
+      if (touchControls && touchControls.shouldIgnoreMouseEvent()) return;
+      updatePointerFromEvent(e);
+    });
 
     canvas.addEventListener('mousedown', (e) => {
+      if (touchControls && touchControls.shouldIgnoreMouseEvent()) return;
       Runecaster.Audio.init();
       updatePointerFromEvent(e);
 
@@ -107,6 +125,11 @@
       engine.pointer.rmbDown = false;
       engine.pointer.lmbDown = false;
       engine.moveKeys = { up: false, down: false, left: false, right: false };
+      if (engine.moveVec) {
+        engine.moveVec.x = 0;
+        engine.moveVec.y = 0;
+      }
+      if (touchControls) touchControls.reset();
       engine.setTyping(false);
       ui.blurInput();
       if (engine.state === 'playing' && !(engine.mp && engine.mp.active)) {
@@ -120,6 +143,7 @@
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
 
+      if (touchControls) touchControls.syncContinuousAim();
       engine.update(rawDt);
       renderer.render(engine);
       if (engine.state === 'playing') {
