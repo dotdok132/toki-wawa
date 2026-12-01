@@ -4,6 +4,56 @@
   const Runecaster = (global.Runecaster = global.Runecaster || {});
   const STORAGE_KEY = 'toki_wawa_touch_mode';
 
+  const Haptics = {
+    pulse(ms = 14) {
+      if (!document.body || !document.body.classList.contains('touch-mode')) return;
+      try {
+        if (global.AndroidBridge && typeof global.AndroidBridge.vibrate === 'function') {
+          global.AndroidBridge.vibrate(Math.max(5, Math.min(80, Number(ms) || 14)));
+          return;
+        }
+        if (navigator && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(ms);
+        }
+      } catch (_) {}
+    },
+  };
+
+  Runecaster.Haptics = Haptics;
+
+  // Curated high-impact Toki Pona spell words for fast tap-crafting on phones & tablets
+  const QUICK_WORDS = [
+    // Forms
+    { w: 'sike', ru: 'шар', cls: 'qw-form' },
+    { w: 'palisa', ru: 'луч', cls: 'qw-form' },
+    { w: 'akesi', ru: 'дракон', cls: 'qw-form' },
+    { w: 'lupa', ru: 'дыра', cls: 'qw-form' },
+    { w: 'sinpin', ru: 'стена', cls: 'qw-form' },
+    { w: 'kiwen', ru: 'метеор', cls: 'qw-form' },
+    { w: 'kon', ru: 'волна', cls: 'qw-form' },
+    { w: 'ilo', ru: 'турель', cls: 'qw-form' },
+    { w: 'pipi', ru: 'рой', cls: 'qw-form' },
+    // Elements
+    { w: 'seli', ru: 'огонь', cls: 'qw-elem' },
+    { w: 'lete', ru: 'лёд', cls: 'qw-elem' },
+    { w: 'telo', ru: 'вода', cls: 'qw-elem' },
+    { w: 'suno', ru: 'свет', cls: 'qw-elem' },
+    { w: 'pimeja', ru: 'тьма', cls: 'qw-elem' },
+    { w: 'jaki', ru: 'яд', cls: 'qw-elem' },
+    { w: 'sewi', ru: 'молния', cls: 'qw-elem' },
+    // Modifiers & Grammar
+    { w: 'suli', ru: 'большой', cls: 'qw-mod' },
+    { w: 'mute', ru: 'много', cls: 'qw-mod' },
+    { w: 'alasa', ru: 'навод.', cls: 'qw-mod' },
+    { w: 'wawa', ru: 'мощь', cls: 'qw-mod' },
+    { w: 'tawa', ru: 'толчок', cls: 'qw-mod' },
+    { w: 'ala', ru: 'стоп', cls: 'qw-mod' },
+    { w: 'awen', ru: 'щит', cls: 'qw-mod' },
+    { w: 'la', ru: 'комбо', cls: 'qw-gram' },
+    { w: 'pi', ru: 'группа', cls: 'qw-gram' },
+    { w: 'e', ru: 'цель', cls: 'qw-gram' },
+  ];
+
   class TouchControls {
     constructor(engine, renderer, ui, canvas) {
       this.engine = engine;
@@ -12,6 +62,7 @@
       this.canvas = canvas;
 
       this.enabled = false;
+      this.isNativeApp = Boolean(global.AndroidBridge);
       this.lastTouchTime = 0;
 
       // Active pointer tracking (multi-touch safe)
@@ -45,6 +96,8 @@
         app: $('app'),
         root: $('touch-controls'),
         toggleBtn: $('btn-touch-toggle'),
+        fullscreenBtn: $('btn-fullscreen'),
+        wordBar: $('touch-word-bar'),
         moveZone: $('touch-move-zone'),
         moveBase: $('touch-move-base'),
         moveKnob: $('touch-move-knob'),
@@ -55,8 +108,13 @@
         deck: $('crafting-deck'),
       };
 
+      if (this.isNativeApp) {
+        document.body.classList.add('native-android');
+        if (this.els.fullscreenBtn) this.els.fullscreenBtn.classList.add('hidden');
+      }
+
       const saved = this._readSavedPref();
-      if (saved === 'on') {
+      if (this.isNativeApp || saved === 'on') {
         this.setEnabled(true, false);
       } else if (saved === 'off') {
         this.setEnabled(false, false);
@@ -64,8 +122,10 @@
         this.setEnabled(this._detectTouchDevice(), false);
       }
 
+      this._populateQuickWordBar();
       this._updateDeviceClasses();
       this._bindEvents();
+      this._bindHardwareBack();
       this.syncVisibility();
       this.updateLayoutMetrics();
     }
@@ -100,18 +160,131 @@
         this.reset();
       }
       this._updateToggleBtn();
+      this._updateHudLabels();
       this.syncVisibility();
       this.updateLayoutMetrics();
+      if (this.renderer) {
+        this.renderer.resize(global.innerWidth, global.innerHeight);
+      }
     }
 
     _updateToggleBtn() {
       const btn = this.els.toggleBtn;
       if (!btn) return;
       btn.classList.toggle('active-toggle', this.enabled);
-      btn.textContent = this.enabled ? '📱 Тач: ВКЛ' : '📱 Тач';
+      btn.textContent = this.enabled ? '📱' : '📱 Тач';
       btn.title = this.enabled
         ? 'Сенсорное управление включено (нажмите, чтобы выключить)'
         : 'Включить сенсорное управление для телефона и планшета';
+    }
+
+    _updateHudLabels() {
+      const btnMute = document.getElementById('btn-mute');
+      const btnGrim = document.getElementById('btn-grimoire');
+      const btnPause = document.getElementById('btn-pause');
+      const btnCraft = document.getElementById('btn-craft');
+      const inp = document.getElementById('spell-input');
+      const muted = Runecaster.Audio && Runecaster.Audio.muted;
+
+      if (this.enabled) {
+        if (btnMute) btnMute.textContent = muted ? '🔇' : '🔊';
+        if (btnGrim) btnGrim.textContent = '📖 Словарь';
+        if (btnPause) btnPause.textContent = '⏸';
+        if (btnCraft) btnCraft.textContent = '✨ Создать';
+        if (inp) inp.placeholder = 'Нажми слова выше или впиши toki pona…';
+      } else {
+        if (btnMute) btnMute.textContent = muted ? '🔇 Звук [M]' : '🔊 Звук [M]';
+        if (btnGrim) btnGrim.textContent = '📖 lipu nimi [Tab]';
+        if (btnPause) btnPause.textContent = '⏸ [Esc]';
+        if (btnCraft) btnCraft.textContent = 'Заготовить [Enter]';
+        if (inp) inp.placeholder = '[Enter] Впиши на toki pona: напр. «sike seli tu wan alasa», «akesi seli», «lupa pimeja»';
+      }
+    }
+
+    _populateQuickWordBar() {
+      const bar = this.els.wordBar;
+      if (!bar) return;
+      const chipsHtml = QUICK_WORDS.map(
+        (item) => `<button type="button" class="qw-chip ${item.cls}" data-qw="${item.w}"><strong>${item.w}</strong><span>${item.ru}</span></button>`
+      ).join('');
+      bar.innerHTML = `<button type="button" class="qw-chip qw-del" data-qw-action="backspace" title="Удалить слово">⌫</button>${chipsHtml}`;
+
+      bar.addEventListener('pointerdown', (ev) => {
+        const btn = ev.target.closest('button');
+        if (!btn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.pointerType === 'touch') this.lastTouchTime = performance.now();
+        Runecaster.Audio.init();
+        Haptics.pulse(10);
+
+        const inp = document.getElementById('spell-input');
+        if (!inp || this.engine.state !== 'playing') return;
+
+        if (!this.engine.isTyping) {
+          this.engine.setTyping(true);
+        }
+
+        const action = btn.getAttribute('data-qw-action');
+        if (action === 'backspace') {
+          const trimmed = inp.value.trimEnd();
+          const lastSpace = trimmed.lastIndexOf(' ');
+          inp.value = lastSpace >= 0 ? trimmed.slice(0, lastSpace + 1) : '';
+        } else {
+          const word = btn.getAttribute('data-qw');
+          if (word) {
+            const cur = inp.value;
+            const sep = cur.length > 0 && !cur.endsWith(' ') ? ' ' : '';
+            inp.value = cur + sep + word + ' ';
+          }
+        }
+        if (this.ui && this.ui.updateLivePreview) {
+          this.ui.updateLivePreview();
+        }
+        Runecaster.Audio.playTypeTick(true);
+      });
+    }
+
+    _bindHardwareBack() {
+      Runecaster.handleHardwareBack = () => {
+        const e = this.engine;
+        if (!e) return false;
+        if (e.isTyping) {
+          this.ui.blurInput();
+          e.setTyping(false);
+          return true;
+        }
+        if (e.state === 'grimoire') {
+          e.state = e.prevStateBeforeGrimoire || 'playing';
+          this.ui.syncState(e.state);
+          return true;
+        }
+        if (e.state === 'mp_lobby') {
+          if (Runecaster.Net) Runecaster.Net.disconnect(true);
+          e.state = 'menu';
+          this.ui.syncState('menu');
+          return true;
+        }
+        if (e.state === 'paused') {
+          e.state = 'playing';
+          this.ui.syncState('playing');
+          return true;
+        }
+        if (e.state === 'playing') {
+          e.state = 'paused';
+          this.ui.syncState('paused');
+          return true;
+        }
+        if (e.state === 'gameover') {
+          if (e.mp && e.mp.active) e.leaveMultiplayer();
+          else {
+            e.state = 'menu';
+            this.ui.syncState('menu');
+          }
+          return true;
+        }
+        return false;
+      };
     }
 
     _updateDeviceClasses() {
@@ -135,7 +308,7 @@
       if (deck && this.engine && !(this.engine.mp && this.engine.mp.active)) {
         const rect = deck.getBoundingClientRect();
         const deckH = rect.height > 20 ? Math.ceil(rect.height + 16) : 144;
-        this.engine.playBottomMargin = Math.max(110, Math.min(220, deckH));
+        this.engine.playBottomMargin = Math.max(110, Math.min(240, deckH));
       } else if (this.engine) {
         this.engine.playBottomMargin = 144;
       }
@@ -143,11 +316,16 @@
 
     syncVisibility() {
       const root = this.els.root;
-      if (!root) return;
-      const shouldShow = this.enabled && this.engine.state === 'playing' && !this.engine.isTyping;
-      root.classList.toggle('hidden', !shouldShow);
-      if (!shouldShow) {
-        this.reset();
+      if (root) {
+        const shouldShow = this.enabled && this.engine.state === 'playing' && !this.engine.isTyping;
+        root.classList.toggle('hidden', !shouldShow);
+        if (!shouldShow) {
+          this.reset();
+        }
+      }
+      if (this.els.wordBar) {
+        const showWords = this.enabled && this.engine.state === 'playing' && this.engine.isTyping;
+        this.els.wordBar.classList.toggle('hidden', !showWords);
       }
     }
 
@@ -255,6 +433,7 @@
       // Auto-enable on first touch if user didn't explicitly disable touch mode
       global.addEventListener('touchstart', () => {
         this.lastTouchTime = performance.now();
+        Runecaster.Audio.init();
         if (!this.enabled && this._readSavedPref() !== 'off') {
           this.setEnabled(true, false);
         }
@@ -264,8 +443,33 @@
         this.els.toggleBtn.addEventListener('click', (ev) => {
           ev.currentTarget.blur();
           Runecaster.Audio.init();
+          Haptics.pulse(12);
           this.setEnabled(!this.enabled, true);
         });
+      }
+
+      if (this.els.fullscreenBtn) {
+        const fsSupported = Boolean(
+          document.documentElement.requestFullscreen ||
+          document.documentElement.webkitRequestFullscreen
+        );
+        if (!fsSupported) {
+          this.els.fullscreenBtn.classList.add('hidden');
+        } else {
+          this.els.fullscreenBtn.addEventListener('click', (ev) => {
+            ev.currentTarget.blur();
+            Runecaster.Audio.init();
+            Haptics.pulse(12);
+            const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+            if (!isFs) {
+              const req = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
+              if (req) Promise.resolve(req.call(document.documentElement)).catch(() => {});
+            } else {
+              const ex = document.exitFullscreen || document.webkitExitFullscreen;
+              if (ex) Promise.resolve(ex.call(document)).catch(() => {});
+            }
+          });
+        }
       }
 
       if (this.els.typeBtn) {
@@ -275,7 +479,9 @@
           if (ev.pointerType === 'touch') this.lastTouchTime = performance.now();
           if (this.engine.state !== 'playing') return;
           Runecaster.Audio.init();
+          Haptics.pulse(14);
           this.reset();
+          this.engine.setTyping(true);
           this.ui.focusInput();
         });
       }
@@ -339,7 +545,6 @@
         this.moveStick.pointerId = ev.pointerId;
         try { zone.setPointerCapture(ev.pointerId); } catch (_) {}
 
-        // Anchor stick smoothly around touch point clamped inside zone
         const zRect = zone.getBoundingClientRect();
         const pad = this.moveStick.maxR + 10;
         const localX = Math.max(pad, Math.min(zRect.width - pad, ev.clientX - zRect.left));
@@ -503,6 +708,7 @@
         if (!wasDragged) {
           this._aimAtNearestTarget();
         }
+        Haptics.pulse(16);
         this.engine.castActiveSlot();
       }
     }
@@ -557,6 +763,7 @@
         this.canvasTouch.pointerId = null;
         this.canvasTouch.active = false;
         if (doCast && this.engine.state === 'playing' && !this.engine.isTyping) {
+          Haptics.pulse(16);
           this.engine.castActiveSlot();
         }
       };
@@ -571,6 +778,16 @@
       if (!vv || !app) return;
 
       const syncKeyboardOffset = () => {
+        // In native Android adjustResize mode, window.innerHeight shrinks with the keyboard automatically
+        if (this.isNativeApp) {
+          const isInputFocused = document.activeElement &&
+            (document.activeElement.id === 'spell-input' ||
+             document.activeElement.id === 'lex-search' ||
+             document.activeElement.id === 'mp-join-input');
+          document.body.classList.toggle('keyboard-open', Boolean(isInputFocused && this.engine.isTyping));
+          app.style.setProperty('--kb-offset', '0px');
+          return;
+        }
         const kbHeight = Math.max(0, global.innerHeight - vv.height - vv.offsetTop);
         const isInputFocused = document.activeElement &&
           (document.activeElement.id === 'spell-input' ||

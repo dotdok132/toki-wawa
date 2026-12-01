@@ -22,7 +22,12 @@
       this.viewW = Math.max(320, width);
       this.viewH = Math.max(360, height);
       const rawDpr = global.devicePixelRatio || 1;
-      this.dpr = (this.viewW * this.viewH > 1920 * 1080) ? 1 : Math.min(1.5, rawDpr);
+      const isTouch = document.body && document.body.classList.contains('touch-mode');
+      if (isTouch) {
+        this.dpr = (this.viewW * this.viewH > 1280 * 800) ? 1 : Math.min(1.25, rawDpr);
+      } else {
+        this.dpr = (this.viewW * this.viewH > 1920 * 1080) ? 1 : Math.min(1.5, rawDpr);
+      }
       this.canvas.width = Math.floor(width * this.dpr);
       this.canvas.height = Math.floor(height * this.dpr);
       this.canvas.style.width = width + 'px';

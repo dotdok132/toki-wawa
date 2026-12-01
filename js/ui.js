@@ -177,7 +177,8 @@
 
       bindClick('btn-mute', () => {
         const muted = Runecaster.Audio.toggleMute();
-        this.els.btnMute.textContent = muted ? '🔇 Звук [M]' : '🔊 Звук [M]';
+        const isTouch = document.body.classList.contains('touch-mode');
+        this.els.btnMute.textContent = isTouch ? (muted ? '🔇' : '🔊') : (muted ? '🔇 Звук [M]' : '🔊 Звук [M]');
       });
       bindClick('btn-grimoire', () => {
         if (e.state === 'playing' || e.state === 'paused') {
@@ -215,6 +216,7 @@
             Runecaster.Audio.init();
             const isTouchMode = document.body.classList.contains('touch-mode');
             if (isTouchMode && e.player && e.player.activeSlot !== i) {
+              if (Runecaster.Haptics) Runecaster.Haptics.pulse(10);
               const slot = e.player.slots[i];
               if (slot && slot.status === 'empty') {
                 e.selectSlot(i);
@@ -223,6 +225,7 @@
                 e.selectSlot(i);
               }
             } else {
+              if (isTouchMode && Runecaster.Haptics) Runecaster.Haptics.pulse(16);
               e.castSlot(i);
             }
           });
@@ -302,6 +305,7 @@
       }
       const slot = this.engine.submitSpellDescription(val);
       if (slot) {
+        if (Runecaster.Haptics) Runecaster.Haptics.pulse(20);
         inp.value = '';
         this.lastTagCount = 0;
         this.updateLivePreview();

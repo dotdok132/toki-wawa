@@ -1430,3 +1430,77 @@ body.is-short-landscape .touch-action-btn {
   font-size: 11px;
 }
 
+/* Quick Toki Pona Word Palette (Tap-to-Build Spells) */
+.touch-word-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px 6px;
+  margin-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.touch-word-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.qw-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 6px 10px;
+  min-height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.qw-chip span {
+  font-size: 10px;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.qw-chip:active {
+  transform: scale(0.94);
+  filter: brightness(1.25);
+}
+
+.qw-chip.qw-form {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(14, 116, 144, 0.25);
+}
+
+.qw-chip.qw-elem {
+  border-color: rgba(251, 146, 60, 0.55);
+  background: rgba(154, 52, 18, 0.26);
+}
+
+.qw-chip.qw-mod {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(133, 77, 14, 0.24);
+}
+
+.qw-chip.qw-gram {
+  border-color: rgba(192, 132, 252, 0.55);
+  background: rgba(88, 28, 135, 0.28);
+}
+
+.qw-chip.qw-del {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(159, 18, 57, 0.32);
+  color: #fda4af;
+  font-size: 15px;
+  padding: 6px 12px;
+}
+
+

@@ -5,18 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#06080f">
+  <link rel="manifest" href="manifest.json">
   <title>TOKI WAWA — Гримуар Токипоны</title>
-  <link rel="stylesheet" href="styles.css?v=11">
-  <script defer src="js/audio.js?v=11"></script>
-  <script defer src="js/spells.js?v=11"></script>
-  <script defer src="js/entities.js?v=11"></script>
-  <script defer src="js/textures.js?v=11"></script>
-  <script defer src="js/net.js?v=11"></script>
-  <script defer src="js/engine.js?v=11"></script>
-  <script defer src="js/renderer.js?v=11"></script>
-  <script defer src="js/ui.js?v=11"></script>
-  <script defer src="js/touch.js?v=11"></script>
-  <script defer src="js/main.js?v=11"></script>
+  <link rel="stylesheet" href="styles.css?v=12">
+  <script defer src="js/audio.js?v=12"></script>
+  <script defer src="js/spells.js?v=12"></script>
+  <script defer src="js/entities.js?v=12"></script>
+  <script defer src="js/textures.js?v=12"></script>
+  <script defer src="js/net.js?v=12"></script>
+  <script defer src="js/engine.js?v=12"></script>
+  <script defer src="js/renderer.js?v=12"></script>
+  <script defer src="js/ui.js?v=12"></script>
+  <script defer src="js/touch.js?v=12"></script>
+  <script defer src="js/main.js?v=12"></script>
 </head>
 <body>
   <div id="app">
@@ -43,6 +45,7 @@
       <div class="hud-group">
         <div class="hud-btns">
           <button type="button" id="btn-touch-toggle" class="icon-btn" title="Сенсорное управление для телефона и планшета">📱 Тач</button>
+          <button type="button" id="btn-fullscreen" class="icon-btn" title="На весь экран">⛶</button>
           <button type="button" id="btn-mute" class="icon-btn" title="Звук [M]">🔊 Звук [M]</button>
           <button type="button" id="btn-grimoire" class="icon-btn" title="lipu nimi — Словарь Токипоны [Tab]">📖 lipu nimi [Tab]</button>
           <button type="button" id="btn-pause" class="icon-btn" title="Пауза [Esc]">⏸ [Esc]</button>
@@ -139,6 +142,7 @@
             <div id="live-suggest" class="live-suggest"></div>
             <div id="live-stats" class="live-stats"></div>
           </div>
+          <div id="touch-word-bar" class="touch-word-bar hidden" aria-label="Быстрые слова toki pona"></div>
           <div class="input-box">
             <input id="spell-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" inputmode="text"
               placeholder="[Enter] Впиши на toki pona: напр. «sike seli tu wan alasa», «akesi seli», «lupa pimeja»">

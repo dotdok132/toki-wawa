@@ -4585,8 +4585,10 @@
       if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
         this.mp.pendingEvents.push({ k: 'b', x: Math.round(x), y: Math.round(y), color, count: Math.min(14, count), speed: Math.round(speed) });
       }
-      const maxParticles = 220;
-      for (let i = 0; i < count; i++) {
+      const isMobile = typeof document !== 'undefined' && document.body && document.body.classList.contains('touch-mode');
+      const maxParticles = isMobile ? 120 : 220;
+      const actualCount = isMobile ? Math.max(3, Math.ceil(count * 0.65)) : count;
+      for (let i = 0; i < actualCount; i++) {
         const ang = Math.random() * Math.PI * 2;
         const spd = speed * (0.35 + Math.random() * 0.75);
         const pt = Runecaster.Entities.createParticle(
@@ -4606,7 +4608,9 @@
       if (this.mp && this.mp.active && this.mp.role === 'host' && this.mp.pendingEvents.length < 60) {
         this.mp.pendingEvents.push({ k: 'ft', x: Math.round(x), y: Math.round(y), text, color, scale, vy });
       }
-      if (this.floatingTexts.length >= 36) this.floatingTexts.shift();
+      const isMobile = typeof document !== 'undefined' && document.body && document.body.classList.contains('touch-mode');
+      const maxTexts = isMobile ? 20 : 36;
+      if (this.floatingTexts.length >= maxTexts) this.floatingTexts.shift();
       this.floatingTexts.push(Runecaster.Entities.createFloatingText(x, y, text, color, scale, vy));
     }
 
